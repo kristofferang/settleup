@@ -1,0 +1,127 @@
+{% extends "base.html" %}
+
+{% block title %}{{ dorm.dorm_name }} | SettleUP{% endblock %}
+
+{% block content %}
+<a href="{{ url_for('home') }}" class="back-link">&larr; Back to all dorms</a>
+
+<div class="detail-header-card">
+    <div class="detail-top">
+        <div>
+            <h1>{{ dorm.dorm_name }}</h1>
+            <p class="address">{{ dorm.address }}</p>
+            {% if dorm.owner_username %}
+                <p class="muted">Uploaded by: <strong>{{ dorm.owner_username }}</strong></p>
+            {% endif %}
+        </div>
+
+        {% if can_manage %}
+        <div class="detail-actions">
+            <a href="{{ url_for('edit_dorm', dorm_id=dorm.dorm_id) }}" class="btn btn-secondary">Edit Dorm</a>
+            <a href="{{ url_for('add_room', dorm_id=dorm.dorm_id) }}" class="btn btn-primary">+ Add Room</a>
+            <form method="POST" action="{{ url_for('delete_dorm', dorm_id=dorm.dorm_id) }}" onsubmit="return confirm('Delete this dorm and all its rooms?');">
+                <button type="submit" class="btn btn-danger">Delete Dorm</button>
+            </form>
+        </div>
+        {% endif %}
+    </div>
+
+    <!-- Image Gallery -->
+    <div class="gallery-section">
+        {% if images %}
+            <div class="image-gallery">
+                {% for img in images %}
+                <div class="gallery-item">
+                    <img src="{{ img.image_path if img.image_path.startswith('http') else url_for('static', filename=img.image_path) }}" alt="Dorm photo">
+                    {% if can_manage %}
+                    <form method="POST" action="{{ url_for('delete_dorm_image', image_id=img.image_id) }}" class="img-delete-form">
+                        <button type="submit" class="btn-img-delete" title="Remove photo">&times;</button>
+                    </form>
+                    {% endif %}
+                </div>
+                {% endfor %}
+            </div>
+        {% else %}
+            <p class="muted">No photos uploaded for this dorm yet.</p>
+        {% endif %}
+
+        {% if can_manage %}
+        <form method="POST" action="{{ url_for('upload_dorm_images', dorm_id=dorm.dorm_id) }}" enctype="multipart/form-data" class="inline-upload-form">
+            <input type="file" name="images" multiple accept="image/*" required>
+            <button type="submit" class="btn btn-outline">Upload Photos</button>
+        </form>
+        {% endif %}
+    </div>
+
+    <div class="detail-grid">
+        <div>
+            <p><strong>Fare to Campus:</strong> {{ "₱%.2f"|format(dorm.fare_to_campus) if dorm.fare_to_campus is not none else "Not specified" }}</p>
+            <p><strong>Dorm Capacity:</strong> {{ dorm.dorm_capacity or "N/A" }} tenants</p>
+            {% if dorm.facebook_page %}
+                <p><strong>Facebook Page:</strong> <a href="{{ dorm.facebook_page }}" target="_blank">{{ dorm.facebook_page }}</a></p>
+            {% endif %}
+        </div>
+        <div>
+            <p><strong>Landlord:</strong> {{ dorm.landlord_name }}</p>
+            <p><strong>Contact:</strong> {{ dorm.contact_number }}</p>
+            <p><strong>Email:</strong> {{ dorm.email }}</p>
+        </div>
+    </div>
+
+    <div class="amenities">
+        <strong>Dorm Amenities:</strong>
+        {% if dorm.dorm_amenities %}
+            {% for amenity in dorm.dorm_amenities %}
+                <span class="badge">{{ amenity }}</span>
+            {% endfor %}
+        {% else %}
+            <span class="muted">None listed</span>
+        {% endif %}
+    </div>
+</div>
+
+<h2>Available Rooms ({{ rooms|length }})</h2>
+
+{% if rooms %}
+    <div class="dorm-grid">
+        {% for room in rooms %}
+        <div class="dorm-card">
+            <div class="card-top">
+                <h3>Room {{ room.room_number }}</h3>
+                <span class="fare-tag">{{ room.room_type }}</span>
+            </div>
+
+            <p><strong>Monthly Rate:</strong> ₱{{ "%.2f"|format(room.room_rate) }}</p>
+            <p><strong>Capacity:</strong> {{ room.room_capacity }} person(s)</p>
+
+            <div class="amenities">
+                <strong>Room Amenities:</strong><br>
+                {% if room.room_amenities %}
+                    {% for amenity in room.room_amenities %}
+                        <span class="badge">{{ amenity }}</span>
+                    {% endfor %}
+                {% else %}
+                    <span class="muted">None listed</span>
+                {% endif %}
+            </div>
+
+            {% if can_manage %}
+            <div class="room-actions">
+                <a href="{{ url_for('edit_room', room_id=room.room_id) }}" class="btn btn-secondary">Edit</a>
+                <form method="POST" action="{{ url_for('delete_room', room_id=room.room_id) }}" onsubmit="return confirm('Delete this room?');">
+                    <button type="submit" class="btn btn-danger">Delete</button>
+                </form>
+            </div>
+            {% endif %}
+        </div>
+        {% endfor %}
+    </div>
+{% else %}
+    <div class="empty-state">
+        <p>No rooms added to this dorm yet.</p>
+        {% if can_manage %}
+            <a href="{{ url_for('add_room', dorm_id=dorm.dorm_id) }}" class="btn btn-primary">+ Add First Room</a>
+        {% endif %}
+    </div>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+
+{% block title %}Add Room | SettleUP{% endblock %}
+
+{% block content %}
+<div class="form-card">
+    <h1>Add Room to {{ dorm.dorm_name }}</h1>
+    <form method="POST" action="{{ url_for('add_room', dorm_id=dorm.dorm_id) }}">
+        <div class="form-row">
+            <div class="form-group">
+                <label>Room Number *</label>
+                <input type="text" name="room_number" placeholder="e.g., 101" required>
+            </div>
+            <div class="form-group">
+                <label>Room Type *</label>
+                <input type="text" name="room_type" placeholder="e.g., Solo, Shared, Studio, Bedspace" required>
+            </div>
+        </div>
+
+        <div class="form-row">
+            <div class="form-group">
+                <label>Room Capacity (persons) *</label>
+                <input type="number" name="room_capacity" min="1" required>
+            </div>
+            <div class="form-group">
+                <label>Monthly Room Rate (₱) *</label>
+                <input type="number" name="room_rate" step="0.01" min="0" required>
+            </div>
+        </div>
+
+        <div class="form-group">
+            <label>Room Amenities</label>
+            <div class="amenity-checklist grid-checklist">
+                {% for amenity in amenities %}
+                <label class="checkbox-item">
+                    <input type="checkbox" name="amenity_ids" value="{{ amenity.amenity_id }}">
+                    <span>{{ amenity.amenity_name }}</span>
+                </label>
+                {% endfor %}
+            </div>
+        </div>
+
+        <div class="form-actions">
+            <button type="submit" class="btn btn-primary">Add Room</button>
+            <a href="{{ url_for('dorm_details', dorm_id=dorm.dorm_id) }}" class="btn btn-secondary">Cancel</a>
+        </div>
+    </form>
+</div>
+{% endblock %}

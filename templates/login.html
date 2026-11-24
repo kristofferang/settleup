@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+
+{% block title %}Login | SettleUP{% endblock %}
+
+{% block content %}
+<div class="auth-card">
+    <h1>Welcome Back</h1>
+    <p class="muted">Log in to add or manage your dormitory listings.</p>
+    <form method="POST" action="{{ url_for('login') }}">
+        <div class="form-group">
+            <label>Username or Email *</label>
+            <input type="text" name="username" required>
+        </div>
+
+        <div class="form-group">
+            <label>Password *</label>
+            <input type="password" name="password" required>
+        </div>
+
+        <button type="submit" class="btn btn-primary full-width">Login</button>
+    </form>
+    <p class="auth-switch">Don't have an account? <a href="{{ url_for('register') }}">Sign up here</a></p>
+</div>
+{% endblock %}

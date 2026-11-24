@@ -1,0 +1,216 @@
+{% extends "base.html" %}
+
+{% block title %}Admin Control Panel | SettleUP{% endblock %}
+
+{% block content %}
+<div class="admin-header">
+    <h1>Admin Control Panel</h1>
+    <p class="muted">Full access to edit or delete any row and column across all database tables.</p>
+    <div class="admin-jump-links">
+        <a href="#amenities" class="btn btn-secondary">Amenities ({{ amenities|length }})</a>
+        <a href="#dorms" class="btn btn-secondary">Dorms ({{ dorms|length }})</a>
+        <a href="#rooms" class="btn btn-secondary">Rooms ({{ rooms|length }})</a>
+        <a href="#landlords" class="btn btn-secondary">Landlords ({{ landlords|length }})</a>
+        <a href="#users" class="btn btn-secondary">Users ({{ users|length }})</a>
+    </div>
+</div>
+
+<!-- 1. AMENITIES TABLE -->
+<section id="amenities" class="admin-section">
+    <h2>Amenities Table</h2>
+    <form method="POST" action="{{ url_for('admin_add_amenity') }}" class="inline-upload-form">
+        <input type="text" name="amenity_name" placeholder="New amenity name (e.g., Free Wi-Fi, Aircon)" required>
+        <button type="submit" class="btn btn-primary">+ Add Amenity</button>
+    </form>
+
+    <div class="table-wrapper">
+        <table class="admin-table">
+            <thead>
+                <tr>
+                    <th>ID</th>
+                    <th>Amenity Name</th>
+                    <th>Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for a in amenities %}
+                <tr>
+                    <td>{{ a.amenity_id }}</td>
+                    <td>
+                        <form method="POST" action="{{ url_for('admin_edit_amenity', amenity_id=a.amenity_id) }}" class="table-inline-form">
+                            <input type="text" name="amenity_name" value="{{ a.amenity_name }}" required>
+                            <button type="submit" class="btn btn-primary btn-sm">Save</button>
+                        </form>
+                    </td>
+                    <td>
+                        <form method="POST" action="{{ url_for('admin_delete_amenity', amenity_id=a.amenity_id) }}" onsubmit="return confirm('Delete this amenity everywhere?');">
+                            <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+                        </form>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+
+<!-- 2. DORMS TABLE -->
+<section id="dorms" class="admin-section">
+    <h2>Dorms Table (All Columns)</h2>
+    <div class="table-wrapper">
+        <table class="admin-table">
+            <thead>
+                <tr>
+                    <th>ID</th>
+                    <th>Dorm Name</th>
+                    <th>Address</th>
+                    <th>Capacity</th>
+                    <th>Fare (₱)</th>
+                    <th>Facebook Page</th>
+                    <th>Landlord ID</th>
+                    <th>Owner User ID</th>
+                    <th>Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for d in dorms %}
+                <tr>
+                    <form method="POST" action="{{ url_for('admin_edit_dorm', dorm_id=d.dorm_id) }}">
+                        <td>{{ d.dorm_id }}</td>
+                        <td><input type="text" name="dorm_name" value="{{ d.dorm_name }}" required></td>
+                        <td><input type="text" name="address" value="{{ d.address }}" required></td>
+                        <td><input type="number" name="dorm_capacity" value="{{ d.dorm_capacity or '' }}" class="input-xs"></td>
+                        <td><input type="number" step="0.01" name="fare_to_campus" value="{{ d.fare_to_campus if d.fare_to_campus is not none else '' }}" class="input-sm"></td>
+                        <td><input type="text" name="facebook_page" value="{{ d.facebook_page or '' }}"></td>
+                        <td><input type="number" name="landlord_id" value="{{ d.landlord_id }}" class="input-xs" required></td>
+                        <td><input type="number" name="user_id" value="{{ d.user_id or '' }}" class="input-xs" placeholder="None"></td>
+                        <td class="action-cell">
+                            <button type="submit" class="btn btn-primary btn-sm">Save</button>
+                    </form>
+                            <a href="{{ url_for('dorm_details', dorm_id=d.dorm_id) }}" class="btn btn-outline btn-sm">View</a>
+                            <form method="POST" action="{{ url_for('delete_dorm', dorm_id=d.dorm_id) }}" onsubmit="return confirm('Delete dorm #{{ d.dorm_id }}?');">
+                                <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+                            </form>
+                        </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+
+<!-- 3. ROOMS TABLE -->
+<section id="rooms" class="admin-section">
+    <h2>Rooms Table (All Columns)</h2>
+    <div class="table-wrapper">
+        <table class="admin-table">
+            <thead>
+                <tr>
+                    <th>ID</th>
+                    <th>Dorm ID</th>
+                    <th>Room #</th>
+                    <th>Room Type</th>
+                    <th>Capacity</th>
+                    <th>Rate (₱)</th>
+                    <th>Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for r in rooms %}
+                <tr>
+                    <form method="POST" action="{{ url_for('admin_edit_room', room_id=r.room_id) }}">
+                        <td>{{ r.room_id }}</td>
+                        <td><input type="number" name="dorm_id" value="{{ r.dorm_id }}" class="input-xs" required></td>
+                        <td><input type="text" name="room_number" value="{{ r.room_number }}" class="input-sm" required></td>
+                        <td><input type="text" name="room_type" value="{{ r.room_type }}" required></td>
+                        <td><input type="number" name="room_capacity" value="{{ r.room_capacity }}" class="input-xs" required></td>
+                        <td><input type="number" step="0.01" name="room_rate" value="{{ r.room_rate }}" class="input-sm" required></td>
+                        <td class="action-cell">
+                            <button type="submit" class="btn btn-primary btn-sm">Save</button>
+                    </form>
+                            <a href="{{ url_for('edit_room', room_id=r.room_id) }}" class="btn btn-secondary btn-sm">Amenities</a>
+                            <form method="POST" action="{{ url_for('delete_room', room_id=r.room_id) }}" onsubmit="return confirm('Delete room #{{ r.room_id }}?');">
+                                <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+                            </form>
+                        </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+
+<!-- 4. LANDLORDS TABLE -->
+<section id="landlords" class="admin-section">
+    <h2>Landlords Table (All Columns)</h2>
+    <div class="table-wrapper">
+        <table class="admin-table">
+            <thead>
+                <tr>
+                    <th>ID</th>
+                    <th>First Name</th>
+                    <th>Last Name</th>
+                    <th>Contact Number</th>
+                    <th>Email</th>
+                    <th>Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for l in landlords %}
+                <tr>
+                    <form method="POST" action="{{ url_for('admin_edit_landlord', landlord_id=l.landlord_id) }}">
+                        <td>{{ l.landlord_id }}</td>
+                        <td><input type="text" name="first_name" value="{{ l.first_name }}" required></td>
+                        <td><input type="text" name="last_name" value="{{ l.last_name }}" required></td>
+                        <td><input type="text" name="contact_number" value="{{ l.contact_number }}" required></td>
+                        <td><input type="email" name="email" value="{{ l.email }}" required></td>
+                        <td><button type="submit" class="btn btn-primary btn-sm">Save</button></td>
+                    </form>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+
+<!-- 5. USERS TABLE -->
+<section id="users" class="admin-section">
+    <h2>Users & Privileges Table</h2>
+    <div class="table-wrapper">
+        <table class="admin-table">
+            <thead>
+                <tr>
+                    <th>ID</th>
+                    <th>Username</th>
+                    <th>Email</th>
+                    <th>Role</th>
+                    <th>Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for u in users %}
+                <tr>
+                    <form method="POST" action="{{ url_for('admin_edit_user', user_id=u.user_id) }}">
+                        <td>{{ u.user_id }}</td>
+                        <td><input type="text" name="username" value="{{ u.username }}" required></td>
+                        <td><input type="email" name="email" value="{{ u.email }}" required></td>
+                        <td>
+                            <select name="role">
+                                <option value="user" {% if u.role == 'user' %}selected{% endif %}>user</option>
+                                <option value="admin" {% if u.role == 'admin' %}selected{% endif %}>admin</option>
+                            </select>
+                        </td>
+                        <td class="action-cell">
+                            <button type="submit" class="btn btn-primary btn-sm">Save</button>
+                    </form>
+                            <form method="POST" action="{{ url_for('admin_delete_user', user_id=u.user_id) }}" onsubmit="return confirm('Delete user {{ u.username }}?');">
+                                <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+                            </form>
+                        </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}
