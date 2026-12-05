@@ -1,53 +1,71 @@
 {% extends "base.html" %}
-
-{% block title %}Edit Room {{ room.room_number }} | SettleUP{% endblock %}
+{% block title %}Edit Room — {{ dorm_room.dorm_name }}{% endblock %}
 
 {% block content %}
-<div class="form-card">
-    <h1>Edit Room {{ room.room_number }}</h1>
-    <form method="POST" action="{{ url_for('edit_room', room_id=room.room_id) }}">
-        <div class="form-row">
-            <div class="form-group">
-                <label>Room Number *</label>
-                <input type="text" name="room_number" value="{{ room.room_number }}" required>
-            </div>
-            <div class="form-group">
-                <label>Room Type *</label>
-                <input type="text" name="room_type" value="{{ room.room_type }}" required>
-            </div>
-        </div>
+<div class="card" style="max-width:740px;margin:0 auto;">
+    <h2 style="margin-bottom:0.35rem;">Edit {{ dorm_room.room_type }} ({{ dorm_room.room_capacity }} pax)</h2>
+    <p style="color:var(--text-muted);margin-bottom:1rem;">Dorm: {{ dorm_room.dorm_name }}</p>
 
-        <div class="form-row">
+    <form method="POST" enctype="multipart/form-data">
+        <div class="grid-3">
             <div class="form-group">
-                <label>Room Capacity (persons) *</label>
-                <input type="number" name="room_capacity" min="1" value="{{ room.room_capacity }}" required>
+                <label for="monthly_rate">Monthly Rate (₱)</label>
+                <input type="number" step="0.01" id="monthly_rate" name="monthly_rate" value="{{ dorm_room.monthly_rate }}" required>
             </div>
+
             <div class="form-group">
-                <label>Monthly Room Rate (₱) *</label>
-                <input type="number" name="room_rate" step="0.01" min="0" value="{{ room.room_rate }}" required>
+                <label for="advance_payment">Advance Payment (₱)</label>
+                <input type="number" step="0.01" id="advance_payment" name="advance_payment" value="{{ dorm_room.advance_payment }}" required>
+            </div>
+
+            <div class="form-group">
+                <label for="security_deposit">Security Deposit (₱)</label>
+                <input type="number" step="0.01" id="security_deposit" name="security_deposit" value="{{ dorm_room.security_deposit }}" required>
             </div>
         </div>
 
         <div class="form-group">
-            <label>Room Amenities</label>
-            <div class="amenity-checklist grid-checklist">
-                {% for amenity in amenities %}
-                <label class="checkbox-item">
-                    <input
-                        type="checkbox"
-                        name="amenity_ids"
-                        value="{{ amenity.amenity_id }}"
-                        {% if amenity.amenity_id in current_amenity_ids %}checked{% endif %}
-                    >
-                    <span>{{ amenity.amenity_name }}</span>
-                </label>
-                {% endfor %}
-            </div>
+            <label for="utilities_note">Room Notes</label>
+            <input type="text" id="utilities_note" name="utilities_note" value="{{ dorm_room.utilities_note or '' }}">
         </div>
 
-        <div class="form-actions">
-            <button type="submit" class="btn btn-primary">Save Changes</button>
-            <a href="{{ url_for('dorm_details', dorm_id=room.dorm_id) }}" class="btn btn-secondary">Cancel</a>
+        <div class="form-group">
+            <label>Room Amenities</label>
+            <div class="checkbox-grid">
+                {% for ra in room_amenities %}
+                    <label class="checkbox-item">
+                        <input type="checkbox" name="room_amenities" value="{{ ra.room_amenity_id }}" {% if ra.room_amenity_id in selected_room_amenity_ids %}checked{% endif %}>
+                        {{ ra.amenity_name }}
+                    </label>
+                {% endfor %}
+            </div>
+            <input type="text" name="custom_room_amenities" style="margin-top:0.5rem;" placeholder="Add new room amenities separated by commas">
+        </div>
+
+        {% if room_images %}
+            <div class="form-group">
+                <label>Current Room Photos (check to delete)</label>
+                <div class="gallery">
+                    {% for img in room_images %}
+                        <div style="text-align:center;">
+                            <img src="{{ url_for('static', filename=img.image_path) }}" alt="Room photo"><br>
+                            <label style="font-weight:400;font-size:0.82rem;">
+                                <input type="checkbox" name="delete_room_image_ids" value="{{ img.room_image_id }}"> Delete
+                            </label>
+                        </div>
+                    {% endfor %}
+                </div>
+            </div>
+        {% endif %}
+
+        <div class="form-group">
+            <label for="room_images">Upload Additional Room Photos</label>
+            <input type="file" id="room_images" name="room_images" accept="image/*" multiple>
+        </div>
+
+        <div style="display:flex;gap:0.75rem;">
+            <button type="submit" class="btn btn-primary">Save Room Changes</button>
+            <a href="{{ url_for('manage_dorm_rooms', dorm_id=dorm_room.dorm_id) }}" class="btn btn-secondary">Cancel</a>
         </div>
     </form>
 </div>

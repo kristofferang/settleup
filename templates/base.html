@@ -7,32 +7,42 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
 <body>
+
+    <!-- Airbnb-Style Clean White & Navy Sticky Header -->
     <nav class="navbar">
-        <div class="nav-container">
-            <a href="{{ url_for('home') }}" class="brand">SettleUP</a>
-            <div class="nav-links">
-                <a href="{{ url_for('home') }}">Browse Dorms</a>
+        <a href="{{ url_for('index') }}" class="brand">
+            <span class="brand-mark">S</span>
+            <span>SettleUP</span>
+        </a>
 
-                {% if session.get('user_id') %}
-                    <a href="{{ url_for('add_dorm') }}" class="btn btn-primary">+ Add Dorm</a>
+        <div class="nav-links">
+            <a href="{{ url_for('index') }}" class="nav-item">Explore Dorms</a>
 
-                    {% if session.get('role') == 'admin' %}
-                        <a href="{{ url_for('admin_dashboard') }}" class="btn btn-admin">Admin Panel</a>
+            {% if current_user %}
+                <a href="{{ url_for('add_dorm') }}" class="nav-item">List Your Dorm</a>
+                <a href="{{ url_for('user_dashboard') }}" class="nav-item">
+                    {{ current_user.username }}
+                    {% if current_user.is_verified %}
+                        <span class="verified-badge" title="Verified User">✓</span>
                     {% endif %}
+                </a>
 
-                    <span class="user-pill">
-                        {{ session.get('username') }} ({{ session.get('role') }})
-                    </span>
-                    <a href="{{ url_for('logout') }}">Logout</a>
-                {% else %}
-                    <a href="{{ url_for('login') }}">Login</a>
-                    <a href="{{ url_for('register') }}" class="btn btn-primary">Sign Up</a>
+                {% if current_user.role == 'admin' %}
+                    <a href="{{ url_for('admin_db_manager') }}" class="nav-item nav-admin-pill">
+                        Admin DB Manager
+                    </a>
                 {% endif %}
-            </div>
+
+                <a href="{{ url_for('logout') }}" class="nav-item" style="color:var(--text-muted);">Logout</a>
+            {% else %}
+                <a href="{{ url_for('login') }}" class="nav-item">Log in</a>
+                <a href="{{ url_for('register') }}" class="btn btn-primary btn-sm" style="border-radius:9999px;">Sign up</a>
+            {% endif %}
         </div>
     </nav>
 
-    <main class="container">
+    <!-- Main Content Container -->
+    <div class="container">
         {% with messages = get_flashed_messages(with_categories=true) %}
             {% if messages %}
                 {% for category, message in messages %}
@@ -42,6 +52,7 @@
         {% endwith %}
 
         {% block content %}{% endblock %}
-    </main>
+    </div>
+
 </body>
 </html>

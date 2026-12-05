@@ -1,0 +1,109 @@
+{% extends "base.html" %}
+{% block title %}Admin DB Manager ({{ table_name }}) — SettleUP{% endblock %}
+
+{% block content %}
+<div class="admin-layout">
+    <!-- Left Sidebar: All 14 XAMPP MySQL Tables -->
+    <div class="card">
+        <h3 style="margin-bottom:0.6rem;">XAMPP Tables (14)</h3>
+        <div class="table-list">
+            {% for tbl in tables %}
+                <a href="{{ url_for('admin_db_manager', table_name=tbl) }}" class="{% if tbl == table_name %}active{% endif %}">
+                    <span>{{ tbl }}</span>
+                    <span>({{ table_counts[tbl] }})</span>
+                </a>
+            {% endfor %}
+        </div>
+    </div>
+
+    <!-- Right Panel: Live Table Editor & Row Inserter -->
+    <div>
+        <div class="card">
+            <h2>Table: <code>{{ table_name }}</code></h2>
+            <p style="color:var(--text-muted);font-size:0.88rem;margin-bottom:1rem;">
+                Every edit, insertion, or deletion here updates your local XAMPP MySQL database immediately.
+            </p>
+
+            <!-- Insert New Row Form -->
+            <details style="margin-bottom:1.25rem;background:var(--navy-50);padding:0.85rem;border-radius:12px;border:1px solid var(--border);">
+                <summary style="font-weight:700;cursor:pointer;">+ Insert New Row into <code>{{ table_name }}</code></summary>
+                <form method="POST" action="{{ url_for('admin_db_insert', table_name=table_name) }}" style="margin-top:0.85rem;">
+                    <div class="grid-2">
+                        {% for col in columns %}
+                            {% if 'auto_increment' not in col.Extra and col.Field not in ('created_at', 'updated_at', 'uploaded_at', 'saved_at') %}
+                                <div class="form-group" style="margin-bottom:0.5rem;">
+                                    <label>{{ col.Field }} <small style="color:var(--text-muted);">({{ col.Type }})</small></label>
+                                    <input type="text" name="{{ col.Field }}" placeholder="{% if col.Null == 'YES' %}NULL (optional){% else %}Required{% endif %}">
+                                </div>
+                            {% endif %}
+                        {% endfor %}
+                    </div>
+                    <button type="submit" class="btn btn-primary btn-sm" style="margin-top:0.5rem;">Insert Row into MySQL</button>
+                </form>
+            </details>
+
+            <!-- Live Editable Rows Table -->
+            <div class="table-scroll">
+                <table class="db-table">
+                    <thead>
+                        <tr>
+                            {% for col in columns %}
+                                <th>{{ col.Field }}</th>
+                            {% endfor %}
+                            <th>Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for row in rows %}
+                            <tr>
+                                <form method="POST" action="{{ url_for('admin_db_update', table_name=table_name) }}">
+                                    {% for pk in pk_cols %}
+                                        <input type="hidden" name="pk_{{ pk }}" value="{{ row[pk] }}">
+                                    {% endfor %}
+
+                                    {% for col in columns %}
+                                        {% set fname = col.Field %}
+                                        <td>
+                                            {% if fname in ('created_at', 'updated_at', 'uploaded_at', 'saved_at') %}
+                                                <small>{{ row[fname] }}</small>
+                                            {% else %}
+                                                <input type="text" name="{{ fname }}" value="{{ row[fname] if row[fname] is not none else '' }}">
+                                            {% endif %}
+                                        </td>
+                                    {% endfor %}
+
+                                    <td style="white-space:nowrap;">
+                                        <button type="submit" class="btn btn-primary btn-sm">Save</button>
+                                </form>
+
+                                {% if table_name == 'verification_requests' and row.status == 'pending' %}
+                                    <form method="POST" action="{{ url_for('review_verification', request_id=row.request_id, action='approve') }}" style="display:inline;">
+                                        <button type="submit" class="btn btn-success btn-sm">Approve ✓</button>
+                                    </form>
+                                    <form method="POST" action="{{ url_for('review_verification', request_id=row.request_id, action='reject') }}" style="display:inline;">
+                                        <button type="submit" class="btn btn-secondary btn-sm">Reject</button>
+                                    </form>
+                                {% endif %}
+
+                                <form method="POST" action="{{ url_for('admin_db_delete', table_name=table_name) }}" style="display:inline;" onsubmit="return confirm('Delete this row permanently from XAMPP MySQL?');">
+                                    {% for pk in pk_cols %}
+                                        <input type="hidden" name="pk_{{ pk }}" value="{{ row[pk] }}">
+                                    {% endfor %}
+                                    <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+                                </form>
+                                    </td>
+                            </tr>
+                        {% else %}
+                            <tr>
+                                <td colspan="{{ columns|length + 1 }}" style="text-align:center;color:var(--text-muted);padding:1rem;">
+                                    No rows in <code>{{ table_name }}</code> yet.
+                                </td>
+                            </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

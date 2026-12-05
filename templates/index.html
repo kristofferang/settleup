@@ -1,133 +1,174 @@
 {% extends "base.html" %}
-
-{% block title %}SettleUP | Find Your Dorm{% endblock %}
+{% block title %}SettleUP — Student Dorms & Boarding Houses{% endblock %}
 
 {% block content %}
-<div class="page-layout">
-    <aside class="filter-panel">
-        <h2>Filter Dorms</h2>
-        <form method="GET" action="{{ url_for('home') }}" class="filter-form">
-            <div class="form-group">
-                <label for="dorm_name">Dorm Name</label>
-                <input type="text" id="dorm_name" name="dorm_name" placeholder="e.g., Sunrise Residences" value="{{ dorm_name }}">
-            </div>
+    <!-- Airbnb-Style Hero & Dynamic Search/Filter Bar -->
+    <section class="search-hero">
+        <div class="search-hero-inner">
+            <h1>Find a student dorm that feels like home</h1>
+            <p>Compare verified boarding houses, room types, budgets, amenities, and real student reviews.</p>
 
-            <div class="form-group">
-                <label for="max_fare">Max Fare to Campus (₱)</label>
-                <input type="number" id="max_fare" name="max_fare" step="0.01" min="0" placeholder="e.g., 20" value="{{ max_fare }}">
-            </div>
-
-            <div class="form-group">
-                <label for="max_rate">Max Monthly Room Rate (₱)</label>
-                <input type="number" id="max_rate" name="max_rate" step="0.01" min="0" placeholder="e.g., 4500" value="{{ max_rate }}">
-            </div>
-
-            <div class="form-group">
-                <label for="room_type">Room Type</label>
-                <select id="room_type" name="room_type">
-                    <option value="">All Room Types</option>
-                    {% for rtype in room_types %}
-                        <option value="{{ rtype }}" {% if room_type == rtype %}selected{% endif %}>{{ rtype }}</option>
-                    {% endfor %}
-                </select>
-            </div>
-
-            <div class="form-group">
-                <label for="room_capacity">Room Capacity (persons)</label>
-                <input type="number" id="room_capacity" name="room_capacity" min="1" placeholder="e.g., 1, 2, 4" value="{{ room_capacity }}">
-            </div>
-
-            <div class="form-group">
-                <label>Amenities</label>
-                <div class="amenity-checklist">
-                    {% if amenities %}
-                        {% for amenity in amenities %}
-                        <label class="checkbox-item">
-                            <input type="checkbox" name="amenities" value="{{ amenity.amenity_id }}" {% if amenity.amenity_id in selected_amenities %}checked{% endif %}>
-                            <span>{{ amenity.amenity_name }}</span>
-                        </label>
-                        {% endfor %}
-                    {% else %}
-                        <p class="muted">No amenities in database yet.</p>
-                    {% endif %}
-                </div>
-            </div>
-
-            <div class="filter-actions">
-                <button type="submit" class="btn btn-primary full-width">Apply Filters</button>
-                <a href="{{ url_for('home') }}" class="btn btn-secondary full-width">Reset All</a>
-            </div>
-        </form>
-    </aside>
-
-    <section class="results-section">
-        <div class="results-header">
-            <h1>Available Dormitories</h1>
-            <span class="result-count">{{ dorms|length }} dorm(s) found</span>
-        </div>
-
-        {% if dorms %}
-            <div class="dorm-grid">
-                {% for dorm in dorms %}
-                <div class="dorm-card">
-                    {% if dorm.cover_image %}
-                        <img src="{{ dorm.cover_image if dorm.cover_image.startswith('http') else url_for('static', filename=dorm.cover_image) }}" alt="{{ dorm.dorm_name }}" class="card-cover-img">
-                    {% else %}
-                        <div class="card-cover-placeholder">No Photo Uploaded</div>
-                    {% endif %}
-
-                    <div class="card-top">
-                        <h2>{{ dorm.dorm_name }}</h2>
-                        {% if dorm.fare_to_campus is not none %}
-                            <span class="fare-tag">Fare: ₱{{ "%.2f"|format(dorm.fare_to_campus) }}</span>
-                        {% endif %}
+            <form method="GET" action="{{ url_for('index') }}">
+                <div class="pill-search-bar" style="grid-template-columns: 1.4fr 1fr 1fr 1fr 1fr 1fr auto;">
+                    <div class="pill-field">
+                        <label for="q">Where</label>
+                        <input type="text" id="q" name="q" value="{{ search_q }}" placeholder="Dorm name or street...">
                     </div>
 
-                    <p class="address">{{ dorm.address }}</p>
-
-                    <div class="meta-info">
-                        <p>
-                            <strong>Room Rate:</strong>
-                            {% if dorm.min_rate is not none %}
-                                ₱{{ "%.2f"|format(dorm.min_rate) }}
-                                {% if dorm.max_rate and dorm.max_rate != dorm.min_rate %}
-                                    – ₱{{ "%.2f"|format(dorm.max_rate) }}
-                                {% endif %}
-                                / mo
-                            {% else %}
-                                No rooms listed yet
-                            {% endif %}
-                        </p>
-                        <p><strong>Total Capacity:</strong> {{ dorm.dorm_capacity or 'N/A' }} tenants</p>
-                        <p><strong>Landlord:</strong> {{ dorm.landlord_name }} ({{ dorm.contact_number }})</p>
-                        {% if dorm.owner_username %}
-                            <p class="muted">Posted by: {{ dorm.owner_username }}</p>
-                        {% endif %}
-                    </div>
-
-                    <div class="amenities">
-                        {% if dorm.dorm_amenities %}
-                            {% for amenity in dorm.dorm_amenities %}
-                                <span class="badge">{{ amenity }}</span>
+                    <div class="pill-field">
+                        <label for="room_type">Room Type</label>
+                        <select id="room_type" name="room_type">
+                            <option value="">Any Room</option>
+                            {% for rt in all_room_types %}
+                                <option value="{{ rt }}" {% if room_type_filter == rt %}selected{% endif %}>{{ rt }}</option>
                             {% endfor %}
-                        {% else %}
-                            <span class="muted">No dorm-level amenities listed</span>
+                        </select>
+                    </div>
+
+                    <div class="pill-field">
+                        <label for="max_price">Max Rate (₱)</label>
+                        <input type="number" step="0.01" id="max_price" name="max_price" value="{{ max_price }}" placeholder="Any budget">
+                    </div>
+
+                    <div class="pill-field">
+                        <label for="gender">Policy</label>
+                        <select id="gender" name="gender">
+                            <option value="">Any Gender</option>
+                            <option value="Co-Ed" {% if gender_filter == 'Co-Ed' %}selected{% endif %}>Co-Ed</option>
+                            <option value="All-Male" {% if gender_filter == 'All-Male' %}selected{% endif %}>All-Male</option>
+                            <option value="All-Female" {% if gender_filter == 'All-Female' %}selected{% endif %}>All-Female</option>
+                        </select>
+                    </div>
+
+                    <div class="pill-field">
+                        <label for="max_fare">Max Fare (₱)</label>
+                        <input type="number" step="0.01" id="max_fare" name="max_fare" value="{{ max_fare }}" placeholder="Any fare">
+                    </div>
+
+                    <div class="pill-field">
+                        <label for="sort">Sort By</label>
+                        <select id="sort" name="sort">
+                            <option value="newest" {% if sort_by == 'newest' %}selected{% endif %}>Newest</option>
+                            <option value="rating" {% if sort_by == 'rating' %}selected{% endif %}>Top Rated</option>
+                            <option value="fare" {% if sort_by == 'fare' %}selected{% endif %}>Lowest Fare</option>
+                            <option value="price_low" {% if sort_by == 'price_low' %}selected{% endif %}>Lowest Rate</option>
+                        </select>
+                    </div>
+
+                    <button type="submit" class="pill-search-btn">Search</button>
+                </div>
+
+                <!-- Collapsible Filter Drawer: Min Rate + Dynamic Dorm & Room Amenities -->
+                <details {% if min_price or selected_dorm_amenities or selected_room_amenities %}open{% endif %} style="margin-top:1rem;text-align:left;background:var(--white);border:1px solid var(--border);border-radius:14px;padding:0.85rem 1.2rem;box-shadow:var(--shadow-sm);">
+                    <summary style="font-weight:700;color:var(--navy-900);cursor:pointer;font-size:0.92rem;">
+                        More Filters (Min Rate, Dorm & Room Amenities)
+                        {% set active_count = (selected_dorm_amenities|length) + (selected_room_amenities|length) + (1 if min_price else 0) %}
+                        {% if active_count > 0 %}
+                            <span class="tag" style="margin-left:0.4rem;">{{ active_count }} active</span>
+                        {% endif %}
+                    </summary>
+
+                    <div style="margin-top:0.85rem;max-width:260px;">
+                        <label for="min_price" style="font-size:0.84rem;color:var(--navy-800);text-transform:uppercase;">Min Monthly Rate (₱)</label>
+                        <input type="number" step="0.01" id="min_price" name="min_price" value="{{ min_price }}" placeholder="e.g., 2000">
+                    </div>
+
+                    <div class="grid-2" style="margin-top:0.85rem;">
+                        {% if all_dorm_amenities %}
+                            <div>
+                                <strong style="font-size:0.84rem;color:var(--navy-800);text-transform:uppercase;">Dorm Amenities</strong>
+                                <div class="checkbox-grid" style="margin-top:0.4rem;">
+                                    {% for da in all_dorm_amenities %}
+                                        <label class="checkbox-item">
+                                            <input type="checkbox" name="dorm_amenity" value="{{ da.dorm_amenity_id }}" {% if da.dorm_amenity_id|string in selected_dorm_amenities %}checked{% endif %}>
+                                            {{ da.amenity_name }}
+                                        </label>
+                                    {% endfor %}
+                                </div>
+                            </div>
+                        {% endif %}
+
+                        {% if all_room_amenities %}
+                            <div>
+                                <strong style="font-size:0.84rem;color:var(--navy-800);text-transform:uppercase;">Room Amenities</strong>
+                                <div class="checkbox-grid" style="margin-top:0.4rem;">
+                                    {% for ra in all_room_amenities %}
+                                        <label class="checkbox-item">
+                                            <input type="checkbox" name="room_amenity" value="{{ ra.room_amenity_id }}" {% if ra.room_amenity_id|string in selected_room_amenities %}checked{% endif %}>
+                                            {{ ra.amenity_name }}
+                                        </label>
+                                    {% endfor %}
+                                </div>
+                            </div>
                         {% endif %}
                     </div>
 
-                    <a href="{{ url_for('dorm_details', dorm_id=dorm.dorm_id) }}" class="btn btn-outline full-width">
-                        View Rooms & Details
-                    </a>
-                </div>
-                {% endfor %}
-            </div>
-        {% else %}
-            <div class="empty-state">
-                <h3>No dorms match your filters</h3>
-                <p>Try clearing some amenities or increasing your max fare or room rate.</p>
-                <a href="{{ url_for('home') }}" class="btn btn-primary">Reset Filters</a>
-            </div>
-        {% endif %}
+                    <div style="margin-top:0.85rem;display:flex;gap:0.5rem;">
+                        <button type="submit" class="btn btn-primary btn-sm">Apply Filters</button>
+                        <a href="{{ url_for('index') }}" class="btn btn-secondary btn-sm">Clear All</a>
+                    </div>
+                </details>
+            </form>
+        </div>
     </section>
-</div>
+
+    <!-- Airbnb-Style Dorm Cards Grid -->
+    {% if dorms %}
+        <div class="listing-grid">
+            {% for dorm in dorms %}
+                <article class="airbnb-card">
+                    <div class="airbnb-thumb-wrap">
+                        <a href="{{ url_for('dorm_detail', dorm_id=dorm.dorm_id) }}">
+                            {% if dorm.cover_image %}
+                                <img src="{{ url_for('static', filename=dorm.cover_image) }}" alt="{{ dorm.dorm_name }}">
+                            {% else %}
+                                <img src="https://placehold.co/600x450/e8eff8/0f294a?text=SettleUP+Dorm" alt="No image">
+                            {% endif %}
+                        </a>
+
+                        <span class="card-policy-badge">{{ dorm.gender_policy }}</span>
+
+                        {% if current_user %}
+                            <form method="POST" action="{{ url_for('toggle_bookmark', dorm_id=dorm.dorm_id) }}" class="card-bookmark-form">
+                                <button type="submit" class="card-bookmark-btn {% if dorm.dorm_id in saved_ids %}saved{% endif %}" title="Save Dorm">
+                                    {% if dorm.dorm_id in saved_ids %}♥{% else %}♡{% endif %}
+                                </button>
+                            </form>
+                        {% endif %}
+                    </div>
+
+                    <div class="airbnb-card-header">
+                        <h3 class="airbnb-card-title">
+                            <a href="{{ url_for('dorm_detail', dorm_id=dorm.dorm_id) }}">{{ dorm.dorm_name }}</a>
+                        </h3>
+                        <span class="airbnb-rating">★ {{ dorm.avg_rating }} <span style="color:var(--text-muted);font-weight:400;">({{ dorm.review_count }})</span></span>
+                    </div>
+
+                    <p class="airbnb-sub">{{ dorm.address }}</p>
+
+                    <p class="airbnb-sub">
+                        Hosted by <strong style="color:var(--text-main);">{{ dorm.uploader_name }}</strong>
+                        {% if dorm.uploader_verified %}
+                            <span class="verified-badge" title="Verified Uploader">✓</span>
+                        {% endif %}
+                        · Fare ₱{{ "%.2f"|format(dorm.fare_to_campus) }}
+                    </p>
+
+                    <p class="airbnb-price-line">
+                        {% if dorm.starting_rate is not none %}
+                            <strong>₱{{ "%.2f"|format(dorm.starting_rate) }}</strong> / month
+                        {% else %}
+                            <span style="color:var(--text-muted);font-size:0.88rem;">Rooms pending setup</span>
+                        {% endif %}
+                    </p>
+                </article>
+            {% endfor %}
+        </div>
+    {% else %}
+        <div class="card" style="text-align:center;padding:3rem 1.5rem;">
+            <h3>No dorms listed yet</h3>
+            <p style="color:var(--text-muted);margin:0.5rem 0 1.25rem;">Start by adding the first dorm listing to SettleUP.</p>
+            <a href="{{ url_for('add_dorm') }}" class="btn btn-primary">+ List a Dorm</a>
+        </div>
+    {% endif %}
 {% endblock %}
