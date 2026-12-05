@@ -23,14 +23,13 @@ app.secret_key = os.environ.get("SECRET_KEY", "settleup-local-dev-secret-key-202
 # via a Cloudflare Tunnel (e.g., https://xxxx.trycloudflare.com)
 app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
 
-# Local folder paths for uploaded dorm images, room images, and verification IDs
 BASE_DIR = os.path.abspath(os.path.dirname(__file__))
-UPLOAD_ROOT = os.path.join(BASE_DIR, "static", "uploads")
+IS_VERCEL = bool(os.environ.get("VERCEL") or os.environ.get("VERCEL_ENV"))
+UPLOAD_ROOT = "/tmp/uploads" if IS_VERCEL else os.path.join(BASE_DIR, "static", "uploads")
 DORM_UPLOAD_DIR = os.path.join(UPLOAD_ROOT, "dorms")
 ROOM_UPLOAD_DIR = os.path.join(UPLOAD_ROOT, "rooms")
 PROOF_UPLOAD_DIR = os.path.join(UPLOAD_ROOT, "proofs")
 
-# Automatically create upload directories if they do not exist yet
 for folder in (DORM_UPLOAD_DIR, ROOM_UPLOAD_DIR, PROOF_UPLOAD_DIR):
     os.makedirs(folder, exist_ok=True)
 
