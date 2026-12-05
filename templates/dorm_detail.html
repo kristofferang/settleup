@@ -40,8 +40,9 @@
         <div class="card" style="padding:1rem;">
             <div class="gallery" style="margin-top:0;">
                 {% for img in dorm_images %}
-                    <a href="{{ url_for('static', filename=img.image_path) }}" target="_blank">
-                        <img src="{{ url_for('static', filename=img.image_path) }}" alt="Dorm photo" style="width:240px;height:175px;">
+                    {% set img_src = img.image_path if img.image_path.startswith('http') else url_for('static', filename=img.image_path) %}
+                    <a href="{{ img_src }}" target="_blank">
+                        <img src="{{ img_src }}" alt="Dorm photo" style="width:240px;height:175px;">
                     </a>
                 {% endfor %}
             </div>
@@ -133,8 +134,9 @@
                             {% if room.images %}
                                 <div class="gallery">
                                     {% for rimg in room.images %}
-                                        <a href="{{ url_for('static', filename=rimg.image_path) }}" target="_blank">
-                                            <img src="{{ url_for('static', filename=rimg.image_path) }}" alt="Room photo">
+                                        {% set rimg_src = rimg.image_path if rimg.image_path.startswith('http') else url_for('static', filename=rimg.image_path) %}
+                                        <a href="{{ rimg_src }}" target="_blank">
+                                            <img src="{{ rimg_src }}" alt="Room photo">
                                         </a>
                                     {% endfor %}
                                 </div>

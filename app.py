@@ -11,6 +11,9 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 import pymysql
 import pymysql.cursors
 
+import cloudinary
+import cloudinary.uploader
+
 # ==============================================================================
 # 1. APPLICATION CONFIGURATION & CLOUDFLARE TUNNEL PROXY SETUP
 # ==============================================================================
@@ -35,7 +38,7 @@ for folder in (DORM_UPLOAD_DIR, ROOM_UPLOAD_DIR, PROOF_UPLOAD_DIR):
 
 ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg", "webp", "gif"}
 
-# XAMPP MySQL connection settings (default local XAMPP credentials)
+# Database connection settings (TiDB Cloud via env vars, or local XAMPP MySQL fallback)
 DB_CONFIG = {
     "host": os.environ.get("DB_HOST", "127.0.0.1"),
     "port": int(os.environ.get("DB_PORT", 3306)),
@@ -53,7 +56,7 @@ DB_CONFIG = {
 # 2. DATABASE CONNECTION & FILE UPLOAD HELPERS
 # ==============================================================================
 def get_db():
-    """Opens and returns a new connection to the local XAMPP MySQL database."""
+    """Opens and returns a new connection to the MySQL/TiDB database."""
     return pymysql.connect(**DB_CONFIG)
 
 
@@ -64,14 +67,22 @@ def allowed_file(filename):
 
 def save_uploaded_file(file_storage, target_folder, subfolder_name):
     """
-    Saves an uploaded file safely using a unique UUID filename to prevent overwrites.
-    Returns the relative path stored in MySQL (e.g., 'uploads/dorms/abc123.jpg'),
-    or None if no valid file was uploaded.
+    Uploads to Cloudinary when CLOUDINARY_URL is configured (returning the permanent
+    HTTPS URL), or saves locally using a unique UUID filename when running offline.
     """
     if not file_storage or file_storage.filename == "":
         return None
     if not allowed_file(file_storage.filename):
         return None
+
+    if os.environ.get("CLOUDINARY_URL"):
+        result = cloudinary.uploader.upload(
+            file_storage,
+            folder=f"settleup/{subfolder_name}",
+            resource_type="image",
+            secure=True,
+        )
+        return result["secure_url"]
 
     ext = secure_filename(file_storage.filename).rsplit(".", 1)[1].lower()
     unique_name = f"{uuid.uuid4().hex}.{ext}"
@@ -82,7 +93,7 @@ def save_uploaded_file(file_storage, target_folder, subfolder_name):
 
 def delete_physical_file(relative_path):
     """Removes an uploaded image from static/uploads when its DB record is deleted."""
-    if not relative_path:
+    if not relative_path or relative_path.startswith("http"):
         return
     full_path = os.path.join(BASE_DIR, "static", relative_path.replace("/", os.sep))
     if os.path.exists(full_path):
@@ -207,7 +218,7 @@ def register():
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
-    """Authenticates a user against XAMPP MySQL and starts their session."""
+    """Authenticates a user against MySQL/TiDB and starts their session."""
     if request.method == "POST":
         login_id = request.form.get("login_id", "").strip()
         password = request.form.get("password", "")
@@ -267,7 +278,7 @@ def index():
     conn = get_db()
     try:
         with conn.cursor() as cur:
-            # Fetch all live room types & amenities from XAMPP MySQL for the filter UI
+            # Fetch all live room types & amenities from MySQL for the filter UI
             cur.execute("SELECT DISTINCT room_type FROM rooms ORDER BY room_type ASC")
             all_room_types = [r["room_type"] for r in cur.fetchall()]
 
@@ -1255,7 +1266,7 @@ def submit_verification_request():
 
 
 # ==============================================================================
-# 9. ADMIN DATABASE MANAGER (TWO-WAY LIVE SYNC WITH ALL XAMPP MYSQL TABLES)
+# 9. ADMIN DATABASE MANAGER (TWO-WAY LIVE SYNC WITH ALL MYSQL/TIDB TABLES)
 # ==============================================================================
 ALLOWED_TABLES = {
     "users",
@@ -1328,9 +1339,9 @@ def review_verification(request_id, action):
 def admin_db_manager(table_name):
     """
     Full phpMyAdmin-style Database Manager inside the website:
-    - Lets admins inspect any of the 14 XAMPP MySQL tables
+    - Lets admins inspect any of the 14 MySQL/TiDB tables
     - Shows row counts, columns, primary keys, and live rows
-    - Any edit, insert, or delete executes directly against XAMPP MySQL
+    - Any edit, insert, or delete executes directly against the database
     """
     if table_name not in ALLOWED_TABLES:
         abort(404)
@@ -1363,7 +1374,7 @@ def admin_db_manager(table_name):
 @app.route("/admin/db/<table_name>/insert", methods=["POST"])
 @admin_required
 def admin_db_insert(table_name):
-    """Inserts a brand-new row directly into the chosen XAMPP MySQL table."""
+    """Inserts a brand-new row directly into the chosen database table."""
     if table_name not in ALLOWED_TABLES:
         abort(404)
 
@@ -1402,7 +1413,7 @@ def admin_db_insert(table_name):
             col_sql = ", ".join(insert_cols)
             cur.execute(f"INSERT INTO `{table_name}` ({col_sql}) VALUES ({placeholders})", insert_vals)
             conn.commit()
-            flash(f"New row inserted into `{table_name}` in XAMPP MySQL.", "success")
+            flash(f"New row inserted into `{table_name}`.", "success")
     except pymysql.MySQLError as e:
         conn.rollback()
         flash(f"MySQL Error: {e}", "danger")
@@ -1415,7 +1426,7 @@ def admin_db_insert(table_name):
 @app.route("/admin/db/<table_name>/update", methods=["POST"])
 @admin_required
 def admin_db_update(table_name):
-    """Updates any cell/row directly in XAMPP MySQL (supports single and composite primary keys)."""
+    """Updates any cell/row directly in the database (supports single and composite primary keys)."""
     if table_name not in ALLOWED_TABLES:
         abort(404)
 
@@ -1451,7 +1462,7 @@ def admin_db_update(table_name):
             sql = f"UPDATE `{table_name}` SET {', '.join(set_clauses)} WHERE {' AND '.join(where_clauses)}"
             cur.execute(sql, set_vals + where_vals)
             conn.commit()
-            flash(f"Row updated in `{table_name}` (synced with XAMPP MySQL).", "success")
+            flash(f"Row updated in `{table_name}`.", "success")
     except pymysql.MySQLError as e:
         conn.rollback()
         flash(f"MySQL Error: {e}", "danger")
@@ -1464,7 +1475,7 @@ def admin_db_update(table_name):
 @app.route("/admin/db/<table_name>/delete", methods=["POST"])
 @admin_required
 def admin_db_delete(table_name):
-    """Deletes any row directly from XAMPP MySQL (supports single and composite primary keys)."""
+    """Deletes any row directly from the database (supports single and composite primary keys)."""
     if table_name not in ALLOWED_TABLES:
         abort(404)
 
@@ -1481,7 +1492,7 @@ def admin_db_delete(table_name):
             sql = f"DELETE FROM `{table_name}` WHERE {' AND '.join(where_clauses)}"
             cur.execute(sql, where_vals)
             conn.commit()
-            flash(f"Row deleted from `{table_name}` in XAMPP MySQL.", "info")
+            flash(f"Row deleted from `{table_name}`.", "info")
     except pymysql.MySQLError as e:
         conn.rollback()
         flash(f"MySQL Error: {e}", "danger")

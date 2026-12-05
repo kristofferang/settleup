@@ -120,7 +120,7 @@
                     <div class="airbnb-thumb-wrap">
                         <a href="{{ url_for('dorm_detail', dorm_id=dorm.dorm_id) }}">
                             {% if dorm.cover_image %}
-                                <img src="{{ url_for('static', filename=dorm.cover_image) }}" alt="{{ dorm.dorm_name }}">
+                                <img src="{{ dorm.cover_image if dorm.cover_image.startswith('http') else url_for('static', filename=dorm.cover_image) }}" alt="{{ dorm.dorm_name }}">
                             {% else %}
                                 <img src="https://placehold.co/600x450/e8eff8/0f294a?text=SettleUP+Dorm" alt="No image">
                             {% endif %}

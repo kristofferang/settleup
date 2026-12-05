@@ -48,7 +48,7 @@
                 <div class="gallery">
                     {% for img in room_images %}
                         <div style="text-align:center;">
-                            <img src="{{ url_for('static', filename=img.image_path) }}" alt="Room photo"><br>
+                            <img src="{{ img.image_path if img.image_path.startswith('http') else url_for('static', filename=img.image_path) }}" alt="Room photo"><br>
                             <label style="font-weight:400;font-size:0.82rem;">
                                 <input type="checkbox" name="delete_room_image_ids" value="{{ img.room_image_id }}"> Delete
                             </label>

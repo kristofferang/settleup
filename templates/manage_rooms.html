@@ -109,7 +109,7 @@
                     {% if r.images %}
                         <div class="gallery">
                             {% for img in r.images %}
-                                <img src="{{ url_for('static', filename=img.image_path) }}" alt="Room photo">
+                                <img src="{{ img.image_path if img.image_path.startswith('http') else url_for('static', filename=img.image_path) }}" alt="Room photo">
                             {% endfor %}
                         </div>
                     {% endif %}
