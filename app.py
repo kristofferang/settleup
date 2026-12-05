@@ -25,9 +25,12 @@ app.secret_key = os.environ.get("SECRET_KEY", "settleup-local-dev-secret-key-202
 # ProxyFix ensures Flask detects HTTPS and host headers properly when exposed
 # via a Cloudflare Tunnel (e.g., https://xxxx.trycloudflare.com)
 app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
-
 BASE_DIR = os.path.abspath(os.path.dirname(__file__))
-IS_VERCEL = bool(os.environ.get("VERCEL") or os.environ.get("VERCEL_ENV"))
+IS_VERCEL = bool(
+    os.environ.get("VERCEL")
+    or os.environ.get("VERCEL_ENV")
+    or BASE_DIR.startswith("/var/task")
+)
 UPLOAD_ROOT = "/tmp/uploads" if IS_VERCEL else os.path.join(BASE_DIR, "static", "uploads")
 DORM_UPLOAD_DIR = os.path.join(UPLOAD_ROOT, "dorms")
 ROOM_UPLOAD_DIR = os.path.join(UPLOAD_ROOT, "rooms")
