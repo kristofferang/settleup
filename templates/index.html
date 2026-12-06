@@ -1,214 +1,307 @@
 {% extends "base.html" %}
-{% block title %}SettleUP — Student Dorms & Boarding Houses{% endblock %}
+{% block title %}Dorms near UP Mindanao · SettleUP{% endblock %}
+
+{% set active_count = (selected_dorm_amenities|length) + (selected_room_amenities|length) + (1 if room_type_filter else 0) + (1 if min_price else 0) + (1 if max_price else 0) + (1 if max_fare else 0) + (1 if gender_filter else 0) + (1 if curfew_filter else 0) + (1 if water_filter else 0) + (1 if electricity_filter else 0) %}
+
+{% block hero %}
+<section class="hero-bar">
+  <div class="hero-inner">
+    <h1>Find your home near UP Mindanao</h1>
+    <p class="hero-sub">Compare student dorms, boarding houses, utility billing, curfew rules, and real student reviews in Mintal, Bago Oshiro &amp; Tugbok.</p>
+
+    <form method="GET" action="{{ url_for('index') }}" id="filterForm">
+      <div class="search-toolbar">
+        <input type="search" name="q" value="{{ search_q }}" placeholder="Search by dorm name (e.g., Elenita, Mintal...)" aria-label="Search dorm name">
+        <button type="button" class="btn-filter-toggle" onclick="openDrawer()">
+          <span>Filters</span>
+          {% if active_count > 0 %}
+            <span class="filter-count-dot">{{ active_count }}</span>
+          {% endif %}
+        </button>
+        <button type="submit" class="btn">Search</button>
+      </div>
+
+      <!-- Slide-Over Filter Drawer with Categorized Dropdowns -->
+      <div class="drawer-backdrop" id="drawerBackdrop" onclick="closeDrawer()"></div>
+      <aside class="filter-drawer" id="filterDrawer" aria-label="More filters">
+        <div class="drawer-header">
+          <h2>Filters</h2>
+          <button type="button" class="drawer-close" onclick="closeDrawer()" aria-label="Close filters">&times;</button>
+        </div>
+
+        <div class="drawer-body">
+          <!-- Category 1: Budget, Fare & Sorting -->
+          <details class="filter-accordion" open>
+            <summary>Budget, Fare &amp; Sorting</summary>
+            <div class="filter-accordion-body">
+              <div class="row">
+                <label class="field">
+                  <span>Min Monthly Rate (₱)</span>
+                  <input type="number" name="min_price" min="0" step="100" placeholder="e.g. 2000" value="{{ min_price }}">
+                </label>
+                <label class="field">
+                  <span>Max Monthly Rate (₱)</span>
+                  <input type="number" name="max_price" min="0" step="100" placeholder="e.g. 5000" value="{{ max_price }}">
+                </label>
+              </div>
+              <div class="row">
+                <label class="field" style="margin-bottom:0;">
+                  <span>Max Fare to Campus (₱)</span>
+                  <input type="number" name="max_fare" min="0" step="1" placeholder="e.g. 25" value="{{ max_fare }}">
+                </label>
+                <label class="field" style="margin-bottom:0;">
+                  <span>Sort By</span>
+                  <select name="sort">
+                    <option value="newest" {% if sort_by == 'newest' %}selected{% endif %}>Newest</option>
+                    <option value="rating" {% if sort_by == 'rating' %}selected{% endif %}>Top Rated</option>
+                    <option value="fare" {% if sort_by == 'fare' %}selected{% endif %}>Lowest Fare</option>
+                    <option value="price_low" {% if sort_by == 'price_low' %}selected{% endif %}>Lowest Rate</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+          </details>
+
+          <!-- Category 2: Gender & Curfew Policies -->
+          <details class="filter-accordion" {% if gender_filter or curfew_filter %}open{% endif %}>
+            <summary>Policies &amp; Curfew</summary>
+            <div class="filter-accordion-body">
+              <span class="drawer-subcat-label">Gender Policy</span>
+              <div class="pill-group">
+                <label class="pill-option">
+                  <input type="radio" name="gender" value="" {% if not gender_filter %}checked{% endif %}>
+                  <span>Any</span>
+                </label>
+                <label class="pill-option">
+                  <input type="radio" name="gender" value="Co-Ed" {% if gender_filter == 'Co-Ed' %}checked{% endif %}>
+                  <span>Co-Ed</span>
+                </label>
+                <label class="pill-option">
+                  <input type="radio" name="gender" value="All-Male" {% if gender_filter == 'All-Male' %}checked{% endif %}>
+                  <span>All-Male</span>
+                </label>
+                <label class="pill-option">
+                  <input type="radio" name="gender" value="All-Female" {% if gender_filter == 'All-Female' %}checked{% endif %}>
+                  <span>All-Female</span>
+                </label>
+              </div>
+
+              <span class="drawer-subcat-label">Curfew Policy</span>
+              <div class="pill-group">
+                <label class="pill-option">
+                  <input type="radio" name="curfew" value="" {% if not curfew_filter %}checked{% endif %}>
+                  <span>Any</span>
+                </label>
+                <label class="pill-option">
+                  <input type="radio" name="curfew" value="no_curfew" {% if curfew_filter == 'no_curfew' %}checked{% endif %}>
+                  <span>No Curfew</span>
+                </label>
+                <label class="pill-option">
+                  <input type="radio" name="curfew" value="has_curfew" {% if curfew_filter == 'has_curfew' %}checked{% endif %}>
+                  <span>With Curfew</span>
+                </label>
+              </div>
+            </div>
+          </details>
+
+          <!-- Category 3: Water & Electricity Utilities -->
+          <details class="filter-accordion" {% if water_filter or electricity_filter %}open{% endif %}>
+            <summary>Utilities (Water &amp; Electricity)</summary>
+            <div class="filter-accordion-body">
+              <span class="drawer-subcat-label">Water Billing</span>
+              <div class="pill-group">
+                <label class="pill-option">
+                  <input type="radio" name="water" value="" {% if not water_filter %}checked{% endif %}>
+                  <span>Any</span>
+                </label>
+                <label class="pill-option">
+                  <input type="radio" name="water" value="Included in Rate" {% if water_filter == 'Included in Rate' %}checked{% endif %}>
+                  <span>Included in Rate</span>
+                </label>
+                <label class="pill-option">
+                  <input type="radio" name="water" value="Metered" {% if water_filter == 'Metered' %}checked{% endif %}>
+                  <span>Metered</span>
+                </label>
+              </div>
+
+              <span class="drawer-subcat-label">Electricity Billing</span>
+              <div class="pill-group">
+                <label class="pill-option">
+                  <input type="radio" name="electricity" value="" {% if not electricity_filter %}checked{% endif %}>
+                  <span>Any</span>
+                </label>
+                <label class="pill-option">
+                  <input type="radio" name="electricity" value="Included in Rate" {% if electricity_filter == 'Included in Rate' %}checked{% endif %}>
+                  <span>Included in Rate</span>
+                </label>
+                <label class="pill-option">
+                  <input type="radio" name="electricity" value="Metered" {% if electricity_filter == 'Metered' %}checked{% endif %}>
+                  <span>Metered</span>
+                </label>
+              </div>
+            </div>
+          </details>
+
+          <!-- Category 4: Room Types -->
+          <details class="filter-accordion" {% if room_type_filter %}open{% endif %}>
+            <summary>Room Types</summary>
+            <div class="filter-accordion-body">
+              <div class="pill-group">
+                <label class="pill-option">
+                  <input type="radio" name="room_type" value="" {% if not room_type_filter %}checked{% endif %}>
+                  <span>Any Room</span>
+                </label>
+                {% for rt in all_room_types %}
+                  <label class="pill-option">
+                    <input type="radio" name="room_type" value="{{ rt }}" {% if room_type_filter == rt %}checked{% endif %}>
+                    <span>{{ rt }}</span>
+                  </label>
+                {% endfor %}
+              </div>
+            </div>
+          </details>
+
+          <!-- Category 5: Dorm Amenities (Grouped by Database Category) -->
+          {% if all_dorm_amenities %}
+            <details class="filter-accordion" {% if selected_dorm_amenities %}open{% endif %}>
+              <summary>Dorm Amenities</summary>
+              <div class="filter-accordion-body">
+                {% for cat, items in all_dorm_amenities|groupby('category_name') %}
+                  <span class="drawer-subcat-label">{{ cat }}</span>
+                  <div class="pill-group">
+                    {% for da in items %}
+                      <label class="pill-option">
+                        <input type="checkbox" name="dorm_amenity" value="{{ da.dorm_amenity_id }}" {% if da.dorm_amenity_id|string in selected_dorm_amenities %}checked{% endif %}>
+                        <span>{{ da.amenity_name }}</span>
+                      </label>
+                    {% endfor %}
+                  </div>
+                {% endfor %}
+              </div>
+            </details>
+          {% endif %}
+
+          <!-- Category 6: Room Amenities (Grouped by Database Category) -->
+          {% if all_room_amenities %}
+            <details class="filter-accordion" {% if selected_room_amenities %}open{% endif %}>
+              <summary>Room Amenities</summary>
+              <div class="filter-accordion-body">
+                {% for cat, items in all_room_amenities|groupby('category_name') %}
+                  <span class="drawer-subcat-label">{{ cat }}</span>
+                  <div class="pill-group">
+                    {% for ra in items %}
+                      <label class="pill-option">
+                        <input type="checkbox" name="room_amenity" value="{{ ra.room_amenity_id }}" {% if ra.room_amenity_id|string in selected_room_amenities %}checked{% endif %}>
+                        <span>{{ ra.amenity_name }}</span>
+                      </label>
+                    {% endfor %}
+                  </div>
+                {% endfor %}
+              </div>
+            </details>
+          {% endif %}
+        </div>
+
+        <div class="drawer-footer">
+          <a href="{{ url_for('index') }}" class="btn btn-outline">Clear</a>
+          <button type="submit" class="btn">Apply filters</button>
+        </div>
+      </aside>
+    </form>
+  </div>
+</section>
+{% endblock %}
 
 {% block content %}
-    <section class="search-hero" style="border-radius:16px;">
-        <div class="search-hero-inner">
-            <h1>Find a student dorm that feels like home</h1>
-            <p>Compare verified boarding houses, room types, utility billing, curfew rules, and real student reviews.</p>
+<div class="results-bar">
+  <span class="results-count">{{ dorms|length }} dorm{{ '' if dorms|length == 1 else 's' }} available</span>
+  {% if active_count > 0 or search_q %}
+    <a href="{{ url_for('index') }}" style="font-size:0.88rem; font-weight:600;">Reset all filters</a>
+  {% endif %}
+</div>
 
-            <form method="GET" action="{{ url_for('index') }}">
-                <div class="pill-search-bar">
-                    <div class="pill-field">
-                        <label for="q">Where</label>
-                        <input type="text" id="q" name="q" value="{{ search_q }}" placeholder="Dorm name or street...">
-                    </div>
+<div class="card-grid">
+  {% for dorm in dorms %}
+    <article class="dorm-card">
+      <div class="card-media">
+        <a href="{{ url_for('dorm_detail', dorm_id=dorm.dorm_id) }}" style="display:block;width:100%;height:100%;text-decoration:none;">
+          {% if dorm.cover_image %}
+            <img src="{{ dorm.cover_image if dorm.cover_image.startswith('http') else url_for('static', filename=dorm.cover_image) }}" alt="{{ dorm.dorm_name }}">
+          {% else %}
+            <div class="card-media-placeholder">
+              <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1v-9.5z"/>
+              </svg>
+              <span>{{ dorm.dorm_name }}</span>
+            </div>
+          {% endif %}
+        </a>
 
-                    <div class="pill-field">
-                        <label for="room_type">Room Type</label>
-                        <select id="room_type" name="room_type">
-                            <option value="">Any Room</option>
-                            {% for rt in all_room_types %}
-                                <option value="{{ rt }}" {% if room_type_filter == rt %}selected{% endif %}>{{ rt }}</option>
-                            {% endfor %}
-                        </select>
-                    </div>
+        {% if current_user %}
+          <form method="POST" action="{{ url_for('toggle_bookmark', dorm_id=dorm.dorm_id) }}" class="card-bookmark-form">
+            <button type="submit" class="card-bookmark-btn {% if dorm.dorm_id in saved_ids %}saved{% endif %}" title="Save Dorm">
+              {% if dorm.dorm_id in saved_ids %}♥{% else %}♡{% endif %}
+            </button>
+          </form>
+        {% endif %}
+      </div>
 
-                    <div class="pill-field">
-                        <label for="max_price">Max Rate (₱)</label>
-                        <input type="number" step="0.01" id="max_price" name="max_price" value="{{ max_price }}" placeholder="Any budget">
-                    </div>
-
-                    <div class="pill-field">
-                        <label for="gender">Policy</label>
-                        <select id="gender" name="gender">
-                            <option value="">Any Gender</option>
-                            <option value="Co-Ed" {% if gender_filter == 'Co-Ed' %}selected{% endif %}>Co-Ed</option>
-                            <option value="All-Male" {% if gender_filter == 'All-Male' %}selected{% endif %}>All-Male</option>
-                            <option value="All-Female" {% if gender_filter == 'All-Female' %}selected{% endif %}>All-Female</option>
-                        </select>
-                    </div>
-
-                    <div class="pill-field">
-                        <label for="curfew">Curfew</label>
-                        <select id="curfew" name="curfew">
-                            <option value="">Any Curfew</option>
-                            <option value="no_curfew" {% if curfew_filter == 'no_curfew' %}selected{% endif %}>No Curfew</option>
-                            <option value="has_curfew" {% if curfew_filter == 'has_curfew' %}selected{% endif %}>With Curfew</option>
-                        </select>
-                    </div>
-
-                    <div class="pill-field">
-                        <label for="sort">Sort By</label>
-                        <select id="sort" name="sort">
-                            <option value="newest" {% if sort_by == 'newest' %}selected{% endif %}>Newest</option>
-                            <option value="rating" {% if sort_by == 'rating' %}selected{% endif %}>Top Rated</option>
-                            <option value="fare" {% if sort_by == 'fare' %}selected{% endif %}>Lowest Fare</option>
-                            <option value="price_low" {% if sort_by == 'price_low' %}selected{% endif %}>Lowest Rate</option>
-                        </select>
-                    </div>
-
-                    <button type="submit" class="pill-search-btn">Search</button>
-                </div>
-
-                {% set active_count = (selected_dorm_amenities|length) + (selected_room_amenities|length) + (1 if min_price else 0) + (1 if max_fare else 0) + (1 if water_filter else 0) + (1 if electricity_filter else 0) %}
-                <details {% if active_count > 0 %}open{% endif %} style="margin-top:1rem;text-align:left;background:var(--white);color:var(--text-main);border:1px solid var(--border);border-radius:14px;padding:0.85rem 1.2rem;box-shadow:var(--shadow-sm);">
-                    <summary style="font-weight:700;color:var(--maroon-800);cursor:pointer;font-size:0.92rem;">
-                        More Filters (Utilities, Budget, Fare &amp; Categorized Amenities)
-                        {% if active_count > 0 %}
-                            <span class="tag" style="margin-left:0.4rem;">{{ active_count }} active</span>
-                        {% endif %}
-                    </summary>
-
-                    <div class="grid-3" style="margin-top:0.85rem;">
-                        <div>
-                            <label for="water" style="font-size:0.84rem;color:var(--maroon-800);text-transform:uppercase;">Water Billing</label>
-                            <select id="water" name="water">
-                                <option value="">Any Water Setup</option>
-                                <option value="Included in Rate" {% if water_filter == 'Included in Rate' %}selected{% endif %}>Included in Rate</option>
-                                <option value="Metered" {% if water_filter == 'Metered' %}selected{% endif %}>Metered</option>
-                            </select>
-                        </div>
-
-                        <div>
-                            <label for="electricity" style="font-size:0.84rem;color:var(--maroon-800);text-transform:uppercase;">Electricity Billing</label>
-                            <select id="electricity" name="electricity">
-                                <option value="">Any Electricity Setup</option>
-                                <option value="Included in Rate" {% if electricity_filter == 'Included in Rate' %}selected{% endif %}>Included in Rate</option>
-                                <option value="Metered" {% if electricity_filter == 'Metered' %}selected{% endif %}>Metered</option>
-                            </select>
-                        </div>
-
-                        <div>
-                            <label for="max_fare" style="font-size:0.84rem;color:var(--maroon-800);text-transform:uppercase;">Max Fare to Campus (₱)</label>
-                            <input type="number" step="0.01" id="max_fare" name="max_fare" value="{{ max_fare }}" placeholder="e.g., 25">
-                        </div>
-                    </div>
-
-                    <div style="margin-top:0.75rem;max-width:260px;">
-                        <label for="min_price" style="font-size:0.84rem;color:var(--maroon-800);text-transform:uppercase;">Min Monthly Rate (₱)</label>
-                        <input type="number" step="0.01" id="min_price" name="min_price" value="{{ min_price }}" placeholder="e.g., 2000">
-                    </div>
-
-                    <div class="grid-2" style="margin-top:0.95rem;">
-                        {% if all_dorm_amenities %}
-                            <div>
-                                <strong style="font-size:0.84rem;color:var(--maroon-800);text-transform:uppercase;">Dorm Amenities (By Category)</strong>
-                                {% for cat, items in all_dorm_amenities|groupby('category_name') %}
-                                    <div style="margin-top:0.5rem;">
-                                        <small style="font-weight:700;color:var(--text-muted);">{{ cat }}</small>
-                                        <div class="checkbox-grid" style="margin-top:0.25rem;">
-                                            {% for da in items %}
-                                                <label class="checkbox-item">
-                                                    <input type="checkbox" name="dorm_amenity" value="{{ da.dorm_amenity_id }}" {% if da.dorm_amenity_id|string in selected_dorm_amenities %}checked{% endif %}>
-                                                    {{ da.amenity_name }}
-                                                </label>
-                                            {% endfor %}
-                                        </div>
-                                    </div>
-                                {% endfor %}
-                            </div>
-                        {% endif %}
-
-                        {% if all_room_amenities %}
-                            <div>
-                                <strong style="font-size:0.84rem;color:var(--maroon-800);text-transform:uppercase;">Room Amenities (By Category)</strong>
-                                {% for cat, items in all_room_amenities|groupby('category_name') %}
-                                    <div style="margin-top:0.5rem;">
-                                        <small style="font-weight:700;color:var(--text-muted);">{{ cat }}</small>
-                                        <div class="checkbox-grid" style="margin-top:0.25rem;">
-                                            {% for ra in items %}
-                                                <label class="checkbox-item">
-                                                    <input type="checkbox" name="room_amenity" value="{{ ra.room_amenity_id }}" {% if ra.room_amenity_id|string in selected_room_amenities %}checked{% endif %}>
-                                                    {{ ra.amenity_name }}
-                                                </label>
-                                            {% endfor %}
-                                        </div>
-                                    </div>
-                                {% endfor %}
-                            </div>
-                        {% endif %}
-                    </div>
-
-                    <div style="margin-top:0.95rem;display:flex;gap:0.5rem;">
-                        <button type="submit" class="btn btn-primary btn-sm">Apply Filters</button>
-                        <a href="{{ url_for('index') }}" class="btn btn-secondary btn-sm">Clear All</a>
-                    </div>
-                </details>
-            </form>
+      <div class="card-body">
+        <div class="card-title-row">
+          <h2 class="card-title">
+            <a href="{{ url_for('dorm_detail', dorm_id=dorm.dorm_id) }}">{{ dorm.dorm_name }}</a>
+          </h2>
+          <span style="font-size:0.85rem;font-weight:700;color:var(--text);white-space:nowrap;">
+            ★ {{ dorm.avg_rating }} <span style="color:var(--muted);font-weight:400;">({{ dorm.review_count }})</span>
+          </span>
         </div>
-    </section>
 
-    {% if dorms %}
-        <div class="listing-grid">
-            {% for dorm in dorms %}
-                <article class="airbnb-card">
-                    <div class="airbnb-thumb-wrap">
-                        <a href="{{ url_for('dorm_detail', dorm_id=dorm.dorm_id) }}">
-                            {% if dorm.cover_image %}
-                                <img src="{{ dorm.cover_image if dorm.cover_image.startswith('http') else url_for('static', filename=dorm.cover_image) }}" alt="{{ dorm.dorm_name }}">
-                            {% else %}
-                                <img src="https://placehold.co/600x450/fdf3f3/7b1113?text=SettleUP+Dorm" alt="No image">
-                            {% endif %}
-                        </a>
+        <p class="card-loc">{{ dorm.address }}</p>
 
-                        <span class="card-policy-badge">{{ dorm.gender_policy }}</span>
+        <p class="card-note">
+          Listed by <strong style="color:var(--text);">{{ dorm.uploader_name }}</strong>
+          {% if dorm.uploader_verified %}
+            <span class="verified-badge" title="Verified Uploader">✓</span>
+          {% endif %}
+          · Fare ₱{{ "%.2f"|format(dorm.fare_to_campus) }}
+        </p>
 
-                        {% if current_user %}
-                            <form method="POST" action="{{ url_for('toggle_bookmark', dorm_id=dorm.dorm_id) }}" class="card-bookmark-form">
-                                <button type="submit" class="card-bookmark-btn {% if dorm.dorm_id in saved_ids %}saved{% endif %}" title="Save Dorm">
-                                    {% if dorm.dorm_id in saved_ids %}♥{% else %}♡{% endif %}
-                                </button>
-                            </form>
-                        {% endif %}
-                    </div>
-
-                    <div class="airbnb-card-header">
-                        <h3 class="airbnb-card-title">
-                            <a href="{{ url_for('dorm_detail', dorm_id=dorm.dorm_id) }}">{{ dorm.dorm_name }}</a>
-                        </h3>
-                        <span class="airbnb-rating">★ {{ dorm.avg_rating }} <span style="color:var(--text-muted);font-weight:400;">({{ dorm.review_count }})</span></span>
-                    </div>
-
-                    <p class="airbnb-sub">{{ dorm.address }}</p>
-
-                    <p class="airbnb-sub">
-                        Water: <strong>{{ dorm.water_billing }}</strong> · Elec: <strong>{{ dorm.electricity_billing }}</strong>
-                    </p>
-
-                    <p class="airbnb-sub">
-                        Hosted by <strong style="color:var(--text-main);">{{ dorm.uploader_name }}</strong>
-                        {% if dorm.uploader_verified %}
-                            <span class="verified-badge" title="Verified Uploader">✓</span>
-                        {% endif %}
-                        · Fare ₱{{ "%.2f"|format(dorm.fare_to_campus) }}
-                    </p>
-
-                    <p class="airbnb-price-line">
-                        {% if dorm.starting_rate is not none %}
-                            <strong>₱{{ "%.2f"|format(dorm.starting_rate) }}</strong> / month
-                        {% else %}
-                            <span style="color:var(--text-muted);font-size:0.88rem;">Rooms pending setup</span>
-                        {% endif %}
-                    </p>
-                </article>
-            {% endfor %}
+        <div class="badges">
+          <span class="badge">{{ dorm.gender_policy }}</span>
+          <span class="badge">{{ dorm.curfew_time if dorm.curfew_time else 'No curfew' }}</span>
+          <span class="badge badge-yes">Water: {{ dorm.water_billing }}</span>
+          <span class="badge">Elec: {{ dorm.electricity_billing }}</span>
         </div>
-    {% else %}
-        <div class="card" style="text-align:center;padding:3rem 1.5rem;">
-            <h3>No matching dorms found</h3>
-            <p style="color:var(--text-muted);margin:0.5rem 0 1.25rem;">Try adjusting your filters or be the first to add a listing.</p>
-            <a href="{{ url_for('add_dorm') }}" class="btn btn-primary">+ List a Dorm</a>
+
+        <div class="card-price-row">
+          <div>
+            {% if dorm.starting_rate is not none %}
+              <span class="price">₱{{ "{:,.2f}".format(dorm.starting_rate) }}</span>
+              <span class="per">/ month</span>
+            {% else %}
+              <span class="per">Rooms pending setup</span>
+            {% endif %}
+          </div>
+          <a href="{{ url_for('dorm_detail', dorm_id=dorm.dorm_id) }}" style="font-size:0.84rem; font-weight:700; color:var(--green);">View details →</a>
         </div>
-    {% endif %}
+      </div>
+    </article>
+  {% else %}
+    <div class="panel" style="grid-column: 1 / -1; text-align:center; padding:2.5rem 1rem;">
+      <p style="font-weight:600; margin-bottom:0.5rem;">No dorms match your current filters.</p>
+      <a href="{{ url_for('index') }}" class="btn">Clear all filters</a>
+    </div>
+  {% endfor %}
+</div>
+
+<script>
+  function openDrawer() {
+    document.getElementById('filterDrawer').classList.add('open');
+    document.getElementById('drawerBackdrop').classList.add('open');
+  }
+  function closeDrawer() {
+    document.getElementById('filterDrawer').classList.remove('open');
+    document.getElementById('drawerBackdrop').classList.remove('open');
+  }
+</script>
 {% endblock %}

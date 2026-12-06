@@ -1,61 +1,63 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{% block title %}SettleUP — Student Dorm & Boarding House Finder{% endblock %}</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#7B1113">
+  <title>{% block title %}SettleUP · UP Mindanao Housing{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
 <body>
-    <header class="navbar">
-        <div class="navbar-inner">
-            <a href="{{ url_for('index') }}" class="brand">SettleUP</a>
+  <header class="site-header">
+    <a href="{{ url_for('index') }}" class="logo">
+      SettleUP <span class="logo-badge">UPMIN</span>
+    </a>
 
-            <nav class="nav-links">
-                <a href="{{ url_for('index') }}">Browse Dorms</a>
+    <nav class="nav-actions">
+      <a href="{{ url_for('index') }}" class="nav-link">Browse Dorms</a>
 
-                {% if current_user %}
-                    <a href="{{ url_for('add_dorm') }}">+ List a Dorm</a>
-                    <a href="{{ url_for('user_dashboard') }}">My Dashboard</a>
+      {% if current_user %}
+        <a href="{{ url_for('add_dorm') }}" class="nav-link nav-cta">+ List a Dorm</a>
+        <a href="{{ url_for('user_dashboard') }}" class="nav-link">My Dashboard</a>
+      {% endif %}
 
-                    {% if current_user.role == 'admin' %}
-                        <a href="{{ url_for('admin_db_manager') }}">Admin DB</a>
-                    {% endif %}
+      <a href="{{ url_for('admin_db_manager') }}" class="nav-link">Admin DB</a>
 
-                    <span style="color:rgba(255,255,255,0.9);font-size:0.88rem;padding:0 0.4rem;">
-                        Hi, <strong>{{ current_user.username }}</strong>
-                        {% if current_user.is_verified %}
-                            <span class="verified-badge" title="Verified User">✓</span>
-                        {% endif %}
-                    </span>
-                    <a href="{{ url_for('logout') }}">Logout</a>
-                {% else %}
-                    <a href="{{ url_for('login') }}">Log In</a>
-                    <a href="{{ url_for('register') }}" class="nav-cta">Sign Up</a>
-                {% endif %}
-            </nav>
-        </div>
-    </header>
+      {% if current_user %}
+        <span class="nav-user-pill">
+          {{ current_user.username }}
+          {% if current_user.role == 'admin' %}
+            · Admin
+          {% elif current_user.is_verified %}
+            · ✓ Verified
+          {% endif %}
+        </span>
+        <a href="{{ url_for('logout') }}" class="nav-link">Log out</a>
+      {% else %}
+        <a href="{{ url_for('login') }}" class="nav-link">Log in</a>
+        <a href="{{ url_for('register') }}" class="nav-link nav-cta">Sign up</a>
+      {% endif %}
+    </nav>
+  </header>
 
-    {% with messages = get_flashed_messages(with_categories=true) %}
-        {% if messages %}
-            <div class="flash-stack">
-                {% for category, message in messages %}
-                    <div class="alert alert-{{ category }}">{{ message }}</div>
-                {% endfor %}
-            </div>
-        {% endif %}
-    {% endwith %}
+  {% with messages = get_flashed_messages(with_categories=true) %}
+    {% if messages %}
+      <div class="flash-stack">
+        {% for category, message in messages %}
+          <div class="alert alert-{{ category }}">{{ message }}</div>
+        {% endfor %}
+      </div>
+    {% endif %}
+  {% endwith %}
 
-    <main class="container" style="padding-top:1.25rem;">
-        {% block content %}{% endblock %}
-    </main>
+  {% block hero %}{% endblock %}
 
-    <footer class="footer">
-        SettleUP — Student Dorm & Boarding House Directory
-    </footer>
+  <main class="container">
+    {% block content %}{% endblock %}
+  </main>
+
+  <footer class="footer">
+    SettleUP — UP Mindanao Student Dorm &amp; Boarding House Directory
+  </footer>
 </body>
 </html>
