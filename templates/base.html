@@ -9,13 +9,15 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
 <body>
-  <a href="{{ url_for('index') }}" class="logo">
-  <img src="https://res.cloudinary.com/sxspxfg5/image/upload/v1796567195/logo.png"
-       alt="SettleUP"
-       class="site-logo"
-       style="height: 36px; width: auto; border-radius: 6px; object-fit: contain;">
-  <span class="logo-badge">UPMIN</span>
-</a>
+  <header class="site-header">
+    <a href="{{ url_for('index') }}" class="logo">
+      <img src="https://res.cloudinary.com/sxspxfg5/image/upload/v1796567195/logo.png"
+           alt="SettleUP"
+           class="site-logo"
+           style="height: 36px; width: auto; border-radius: 6px; object-fit: contain;">
+      <span class="logo-badge">UPMIN</span>
+    </a>
+
     <nav class="nav-actions">
       <a href="{{ url_for('index') }}"
          class="nav-link {% if request.endpoint == 'index' %}active{% endif %}">
