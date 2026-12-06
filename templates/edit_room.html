@@ -30,16 +30,34 @@
         </div>
 
         <div class="form-group">
-            <label>Room Amenities</label>
-            <div class="checkbox-grid">
-                {% for ra in room_amenities %}
-                    <label class="checkbox-item">
-                        <input type="checkbox" name="room_amenities" value="{{ ra.room_amenity_id }}" {% if ra.room_amenity_id in selected_room_amenity_ids %}checked{% endif %}>
-                        {{ ra.amenity_name }}
-                    </label>
-                {% endfor %}
+            <label>Room Amenities (Grouped by Category)</label>
+            {% for cat, items in room_amenities|groupby('category_name') %}
+                <div style="margin-top:0.55rem;padding:0.7rem;background:var(--navy-50);border-radius:10px;border:1px solid var(--border);">
+                    <strong style="font-size:0.86rem;color:var(--navy-800);">{{ cat }}</strong>
+                    <div class="checkbox-grid" style="margin-top:0.35rem;">
+                        {% for ra in items %}
+                            <label class="checkbox-item">
+                                <input type="checkbox" name="room_amenities" value="{{ ra.room_amenity_id }}" {% if ra.room_amenity_id in selected_room_amenity_ids %}checked{% endif %}>
+                                {{ ra.amenity_name }}
+                            </label>
+                        {% endfor %}
+                    </div>
+                </div>
+            {% endfor %}
+
+            <div style="margin-top:0.75rem;padding:0.75rem;background:var(--navy-50);border-radius:10px;border:1px solid var(--border);">
+                <small style="font-weight:700;color:var(--navy-800);display:block;margin-bottom:0.4rem;">Add Custom Room Amenities (Optional)</small>
+                <div class="grid-2" style="margin-bottom:0.45rem;">
+                    <select name="custom_room_category_id">
+                        <option value="">-- Select Category (or type new below) --</option>
+                        {% for rc in room_categories %}
+                            <option value="{{ rc.category_id }}">{{ rc.category_name }}</option>
+                        {% endfor %}
+                    </select>
+                    <input type="text" name="new_room_category_name" placeholder="Or new category name">
+                </div>
+                <input type="text" name="custom_room_amenities" placeholder="Custom room amenities separated by commas">
             </div>
-            <input type="text" name="custom_room_amenities" style="margin-top:0.5rem;" placeholder="Add new room amenities separated by commas">
         </div>
 
         {% if room_images %}

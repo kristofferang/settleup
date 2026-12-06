@@ -3,9 +3,8 @@
 
 {% block content %}
 <div class="admin-layout">
-    <!-- Left Sidebar: All 14 XAMPP MySQL Tables -->
     <div class="card">
-        <h3 style="margin-bottom:0.6rem;">XAMPP Tables (14)</h3>
+        <h3 style="margin-bottom:0.6rem;">Database Tables ({{ tables|length }})</h3>
         <div class="table-list">
             {% for tbl in tables %}
                 <a href="{{ url_for('admin_db_manager', table_name=tbl) }}" class="{% if tbl == table_name %}active{% endif %}">
@@ -16,15 +15,13 @@
         </div>
     </div>
 
-    <!-- Right Panel: Live Table Editor & Row Inserter -->
     <div>
         <div class="card">
             <h2>Table: <code>{{ table_name }}</code></h2>
             <p style="color:var(--text-muted);font-size:0.88rem;margin-bottom:1rem;">
-                Every edit, insertion, or deletion here updates your local XAMPP MySQL database immediately.
+                Every edit, insertion, or deletion here updates your cloud database immediately.
             </p>
 
-            <!-- Insert New Row Form -->
             <details style="margin-bottom:1.25rem;background:var(--navy-50);padding:0.85rem;border-radius:12px;border:1px solid var(--border);">
                 <summary style="font-weight:700;cursor:pointer;">+ Insert New Row into <code>{{ table_name }}</code></summary>
                 <form method="POST" action="{{ url_for('admin_db_insert', table_name=table_name) }}" style="margin-top:0.85rem;">
@@ -38,11 +35,10 @@
                             {% endif %}
                         {% endfor %}
                     </div>
-                    <button type="submit" class="btn btn-primary btn-sm" style="margin-top:0.5rem;">Insert Row into MySQL</button>
+                    <button type="submit" class="btn btn-primary btn-sm" style="margin-top:0.5rem;">Insert Row</button>
                 </form>
             </details>
 
-            <!-- Live Editable Rows Table -->
             <div class="table-scroll">
                 <table class="db-table">
                     <thead>
@@ -85,7 +81,7 @@
                                     </form>
                                 {% endif %}
 
-                                <form method="POST" action="{{ url_for('admin_db_delete', table_name=table_name) }}" style="display:inline;" onsubmit="return confirm('Delete this row permanently from XAMPP MySQL?');">
+                                <form method="POST" action="{{ url_for('admin_db_delete', table_name=table_name) }}" style="display:inline;" onsubmit="return confirm('Delete this row permanently?');">
                                     {% for pk in pk_cols %}
                                         <input type="hidden" name="pk_{{ pk }}" value="{{ row[pk] }}">
                                     {% endfor %}

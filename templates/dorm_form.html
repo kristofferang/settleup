@@ -42,19 +42,34 @@
 
         <div class="grid-2">
             <div class="form-group">
+                <label for="water_billing">Water Billing *</label>
+                {% set wb = dorm.water_billing if dorm else 'Included in Rate' %}
+                <select id="water_billing" name="water_billing">
+                    <option value="Included in Rate" {% if wb == 'Included in Rate' %}selected{% endif %}>Included in Rate</option>
+                    <option value="Metered" {% if wb == 'Metered' %}selected{% endif %}>Metered</option>
+                </select>
+            </div>
+
+            <div class="form-group">
+                <label for="electricity_billing">Electricity Billing *</label>
+                {% set eb = dorm.electricity_billing if dorm else 'Metered' %}
+                <select id="electricity_billing" name="electricity_billing">
+                    <option value="Included in Rate" {% if eb == 'Included in Rate' %}selected{% endif %}>Included in Rate</option>
+                    <option value="Metered" {% if eb == 'Metered' %}selected{% endif %}>Metered</option>
+                </select>
+            </div>
+        </div>
+
+        <div class="grid-2">
+            <div class="form-group">
                 <label for="facebook_url">Facebook Page / Post URL (Optional)</label>
                 <input type="url" id="facebook_url" name="facebook_url" value="{{ dorm.facebook_url if dorm and dorm.facebook_url else '' }}" placeholder="https://facebook.com/...">
             </div>
 
             <div class="form-group">
-                <label for="curfew_time">Curfew Time (Optional)</label>
+                <label for="curfew_time">Curfew Policy (Leave blank for No Curfew)</label>
                 <input type="text" id="curfew_time" name="curfew_time" value="{{ dorm.curfew_time if dorm and dorm.curfew_time else '' }}" placeholder="e.g., 10:00 PM or No Curfew">
             </div>
-        </div>
-
-        <div class="form-group">
-            <label for="utilities_included">Utilities Included</label>
-            <input type="text" id="utilities_included" name="utilities_included" value="{{ dorm.utilities_included if dorm and dorm.utilities_included else '' }}" placeholder="e.g., Water & Wi-Fi included; Electricity sub-metered">
         </div>
 
         <div class="form-group">
@@ -67,7 +82,7 @@
             <textarea id="description" name="description" rows="3">{{ dorm.description if dorm and dorm.description else '' }}</textarea>
         </div>
 
-        <!-- Landlord Section (1-to-Many: select existing landlord OR add a new one) -->
+        <!-- Landlord Section -->
         <div style="background:var(--navy-50);padding:1rem;border-radius:12px;border:1px solid var(--border);margin-bottom:1rem;">
             <h4 style="margin-bottom:0.6rem;">Landlord Details</h4>
             <div class="form-group">
@@ -94,23 +109,40 @@
             </div>
         </div>
 
-        <!-- Dorm Amenities (Many-to-Many) -->
+        <!-- Categorized Dorm Amenities -->
         <div class="form-group">
-            <label>Dorm Amenities</label>
+            <label>Dorm Amenities (Grouped by Category)</label>
             {% if dorm_amenities %}
-                <div class="checkbox-grid">
-                    {% for a in dorm_amenities %}
-                        <label class="checkbox-item">
-                            <input type="checkbox" name="dorm_amenities" value="{{ a.dorm_amenity_id }}" {% if a.dorm_amenity_id in selected_amenity_ids %}checked{% endif %}>
-                            {{ a.amenity_name }}
-                        </label>
-                    {% endfor %}
-                </div>
+                {% for cat, items in dorm_amenities|groupby('category_name') %}
+                    <div style="margin-top:0.6rem;padding:0.7rem;background:var(--navy-50);border-radius:10px;border:1px solid var(--border);">
+                        <strong style="font-size:0.86rem;color:var(--navy-800);">{{ cat }}</strong>
+                        <div class="checkbox-grid" style="margin-top:0.35rem;">
+                            {% for a in items %}
+                                <label class="checkbox-item">
+                                    <input type="checkbox" name="dorm_amenities" value="{{ a.dorm_amenity_id }}" {% if a.dorm_amenity_id in selected_amenity_ids %}checked{% endif %}>
+                                    {{ a.amenity_name }}
+                                </label>
+                            {% endfor %}
+                        </div>
+                    </div>
+                {% endfor %}
             {% endif %}
-            <input type="text" name="custom_dorm_amenities" style="margin-top:0.5rem;" placeholder="Add new dorm amenities separated by commas (e.g., Free Wi-Fi, CCTV, Study Lounge, Laundry Area)">
+
+            <div style="margin-top:0.75rem;padding:0.75rem;background:var(--navy-50);border-radius:10px;border:1px solid var(--border);">
+                <small style="font-weight:700;color:var(--navy-800);display:block;margin-bottom:0.4rem;">Add Custom Dorm Amenities (Optional)</small>
+                <div class="grid-2" style="margin-bottom:0.45rem;">
+                    <select name="custom_dorm_category_id">
+                        <option value="">-- Select Category (or type new below) --</option>
+                        {% for dc in dorm_categories %}
+                            <option value="{{ dc.category_id }}">{{ dc.category_name }}</option>
+                        {% endfor %}
+                    </select>
+                    <input type="text" name="new_dorm_category_name" placeholder="Or new category name (e.g., Recreation)">
+                </div>
+                <input type="text" name="custom_dorm_amenities" placeholder="Custom amenities separated by commas (e.g., Rooftop Deck, Generator)">
+            </div>
         </div>
 
-        <!-- Existing Dorm Photos (when editing) -->
         {% if dorm and dorm_images %}
             <div class="form-group">
                 <label>Current Dorm Photos (check any photo you want to delete)</label>
@@ -127,7 +159,6 @@
             </div>
         {% endif %}
 
-        <!-- Upload New Dorm Pictures -->
         <div class="form-group">
             <label for="dorm_images">Upload Dorm Pictures (you can select multiple files)</label>
             <input type="file" id="dorm_images" name="dorm_images" accept="image/*" multiple>
