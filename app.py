@@ -1,4 +1,4 @@
-import hmac
+﻿import hmac
 import os
 import re
 from decimal import Decimal, InvalidOperation
@@ -243,12 +243,12 @@ def logout():
 # ---------- Helpers ----------
 
 def peso_text(value):
-    """7000 -> ₱7,000   7500.5 -> ₱7,500.50"""
+    """7000 -> â‚±7,000   7500.5 -> â‚±7,500.50"""
     if value is None:
         return ""
     if value == int(value):
-        return f"₱{value:,.0f}"
-    return f"₱{value:,.2f}"
+        return f"â‚±{value:,.0f}"
+    return f"â‚±{value:,.2f}"
 
 
 def safe_link(value):
@@ -317,7 +317,7 @@ def price(dorm):
     low, high = dorm["dorm_min_rate"], dorm["dorm_max_rate"]
     if low == high:
         return peso_text(low)
-    return f"{peso_text(low)} – {peso_text(high)}"
+    return f"{peso_text(low)} â€“ {peso_text(high)}"
 
 
 # ---------- SQL ----------
@@ -1161,9 +1161,7 @@ def server_error(error):
 if __name__ == "__main__":
     debug = os.getenv("FLASK_DEBUG", "1") == "1"
     app.run(debug=debug, port=int(os.getenv("PORT", 5001)))
-```[cite: 4]
 
 ### Important Next Step
-Because this `app.py` imports `db.py`, `filters.py`, and renders templates (`dorm.html`, `admin_form.html`, `auth_user.html`, `my_listings.html`, `verify_landlord.html`, `admin_verifications.html`), **make sure you also copy `db.py`, `filters.py`, and the `templates/` folder from `Downloads`** into `D:\Users\Acer Nitro 5\Documents\SettleUP` before running `git push origin main`[cite: 4, 7].
 
 Paste `db.py` from `Downloads` next so we can verify its TiDB Cloud SSL connection settings before you push.
