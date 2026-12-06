@@ -9,14 +9,13 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
 <body>
-  <header class="site-header">
-    <a href="{{ url_for('index') }}" class="logo">
-      <img src="{{ url_for('static', filename='logo.png') }}"
-           alt="SettleUP"
-           class="site-logo">
-      <span class="logo-badge">UPMIN</span>
-    </a>
-
+  <a href="{{ url_for('index') }}" class="logo">
+  <img src="PASTE_YOUR_CLOUDINARY_LOGO_URL_HERE"
+       alt="SettleUP"
+       class="site-logo"
+       style="height: 36px; width: auto; border-radius: 6px; object-fit: contain;">
+  <span class="logo-badge">UPMIN</span>
+</a>
     <nav class="nav-actions">
       <a href="{{ url_for('index') }}"
          class="nav-link {% if request.endpoint == 'index' %}active{% endif %}">
