@@ -1,14 +1,15 @@
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
 
 :root {
-  --maroon: #7B1113;
-  --maroon-dark: #5C0C0E;
-  --maroon-soft: #FDF2F2;
-  --green: #014421;
-  --green-hover: #013318;
+  --maroon: #A0522D;
+  --maroon-dark: #800000;
+  --maroon-soft: #A0522D;
+  --maroon-tint: #FDF2F2;
+  --green: #22403d;
+  --green-hover: #335c67;
   --green-soft: #ECFDF3;
   --green-border: #ABEFC6;
-  --gold: #C98A00;
+  --gold: #FFDEAD;
   --bg: #F8F9FA;
   --surface: #FFFFFF;
   --text: #111827;
@@ -44,7 +45,7 @@ a:hover { text-decoration: underline; }
   position: sticky;
   top: 0;
   z-index: 40;
-  background: var(--maroon);
+  background: var(--maroon-dark);
   color: #fff;
   border-bottom: 3px solid var(--green);
   padding: 0 1.5rem;
@@ -97,12 +98,25 @@ a:hover { text-decoration: underline; }
 }
 .nav-link:hover { background: rgba(255, 255, 255, 0.12); color: #fff; }
 
+.nav-link.active {
+  background: var(--maroon);
+  color: var(--bg);
+  font-weight: 700;
+  border-radius: 8px;
+}
+
 .nav-cta {
   background: var(--green);
   color: #fff !important;
   font-weight: 600;
 }
 .nav-cta:hover { background: var(--green-hover); }
+
+.nav-cta.active {
+  background: var(--green-hover);
+  color: #fff !important;
+  font-weight: 700;
+}
 
 .nav-user-pill {
   background: rgba(255, 255, 255, 0.12);
@@ -368,8 +382,8 @@ a:hover { text-decoration: underline; }
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  background: linear-gradient(135deg, #FDF2F2 0%, #ECFDF3 100%);
-  color: var(--maroon);
+  background: linear-gradient(135deg, var(--maroon-tint) 0%, var(--green-soft) 100%);
+  color: var(--maroon-dark);
   font-weight: 700;
   font-size: 0.85rem;
   gap: 0.35rem;
@@ -396,7 +410,7 @@ a:hover { text-decoration: underline; }
   justify-content: center;
   box-shadow: var(--shadow-sm);
 }
-.card-bookmark-btn.saved { color: var(--maroon); }
+.card-bookmark-btn.saved { color: var(--maroon-dark); }
 
 .card-body {
   padding: 1.1rem;
@@ -452,7 +466,7 @@ a:hover { text-decoration: underline; }
   justify-content: space-between;
   gap: 0.5rem;
 }
-.price { font-weight: 800; font-size: 1.18rem; color: var(--maroon); }
+.price { font-weight: 800; font-size: 1.18rem; color: var(--maroon-dark); }
 .per { font-weight: 400; font-size: 0.8rem; color: var(--muted); }
 
 /* ---------- Buttons, Cards & Shared Subpage Styles ---------- */
@@ -495,8 +509,8 @@ a:hover { text-decoration: underline; }
 
 .tag {
   display: inline-block;
-  background: var(--maroon-soft);
-  color: var(--maroon);
+  background: var(--maroon-tint);
+  color: var(--maroon-dark);
   padding: 0.22rem 0.62rem;
   border-radius: 999px;
   font-size: 0.78rem;
@@ -549,7 +563,7 @@ select, textarea {
 input:focus, select:focus, textarea:focus {
   outline: none;
   border-color: var(--green);
-  box-shadow: 0 0 0 3px rgba(1, 68, 33, 0.12);
+  box-shadow: 0 0 0 3px rgba(34, 64, 61, 0.14);
 }
 
 .row, .grid-2 { display: grid; gap: 0.9rem; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
@@ -601,7 +615,7 @@ input:focus, select:focus, textarea:focus {
 .alert-success { background: var(--green-soft); color: var(--green); border-color: var(--green-border); }
 .alert-danger { background: #FEF2F2; color: #991B1B; border-color: #FECACA; }
 .alert-warning { background: #FFFBEB; color: #92400E; border-color: #FDE68A; }
-.alert-info { background: var(--maroon-soft); color: var(--maroon); border-color: #F3D1D2; }
+.alert-info { background: var(--maroon-tint); color: var(--maroon-dark); border-color: #F3D1D2; }
 
 .admin-layout { display: grid; grid-template-columns: 240px 1fr; gap: 1.25rem; align-items: start; }
 .table-list { display: flex; flex-direction: column; gap: 0.3rem; }
@@ -614,12 +628,12 @@ input:focus, select:focus, textarea:focus {
   font-weight: 600;
   color: var(--text);
 }
-.table-list a:hover { background: var(--maroon-soft); text-decoration: none; }
-.table-list a.active { background: var(--maroon); color: #fff; }
+.table-list a:hover { background: var(--maroon-tint); text-decoration: none; }
+.table-list a.active { background: var(--maroon-dark); color: #fff; }
 .table-scroll { overflow-x: auto; }
 .db-table { width: 100%; border-collapse: collapse; font-size: 0.84rem; }
 .db-table th, .db-table td { border: 1px solid var(--border); padding: 0.45rem 0.55rem; text-align: left; }
-.db-table th { background: var(--maroon-soft); color: var(--maroon-dark); }
+.db-table th { background: var(--maroon-tint); color: var(--maroon-dark); }
 
 .footer {
   text-align: center;
