@@ -1,433 +1,563 @@
-﻿import hmac
 import os
-import re
-from decimal import Decimal, InvalidOperation
-
-from dotenv import load_dotenv
-from flask import Flask, render_template, abort, request, redirect, url_for, session
-from werkzeug.datastructures import MultiDict
+import uuid
+from functools import wraps
+from flask import (
+    Flask, render_template, request, redirect, url_for,
+    session, flash, abort
+)
 from werkzeug.security import generate_password_hash, check_password_hash
-from db import get_connection
-from filters import load_filter_options, read_filters, build_query
+from werkzeug.utils import secure_filename
+from werkzeug.middleware.proxy_fix import ProxyFix
+import pymysql
+import pymysql.cursors
 
-load_dotenv(override=True)
+_raw_cloudinary_url = os.environ.get("CLOUDINARY_URL", "").strip().strip('"').strip("'")
+if _raw_cloudinary_url.startswith("CLOUDINARY_URL="):
+    _raw_cloudinary_url = _raw_cloudinary_url.split("=", 1)[1].strip()
 
+if _raw_cloudinary_url.startswith("cloudinary://"):
+    os.environ["CLOUDINARY_URL"] = _raw_cloudinary_url
+else:
+    os.environ.pop("CLOUDINARY_URL", None)
+
+import cloudinary
+import cloudinary.uploader
+
+# ==============================================================================
+# 1. APPLICATION CONFIGURATION & PROXY SETUP
+# ==============================================================================
 app = Flask(__name__)
-app.secret_key = os.getenv("SECRET_KEY") or os.urandom(24)
+app.secret_key = os.environ.get("SECRET_KEY", "settleup-local-dev-secret-key-2026")
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
+
+BASE_DIR = os.path.abspath(os.path.dirname(__file__))
+IS_VERCEL = bool(
+    os.environ.get("VERCEL")
+    or os.environ.get("VERCEL_ENV")
+    or BASE_DIR.startswith("/var/task")
+)
+UPLOAD_ROOT = "/tmp/uploads" if IS_VERCEL else os.path.join(BASE_DIR, "static", "uploads")
+DORM_UPLOAD_DIR = os.path.join(UPLOAD_ROOT, "dorms")
+ROOM_UPLOAD_DIR = os.path.join(UPLOAD_ROOT, "rooms")
+PROOF_UPLOAD_DIR = os.path.join(UPLOAD_ROOT, "proofs")
+
+try:
+    for folder in (DORM_UPLOAD_DIR, ROOM_UPLOAD_DIR, PROOF_UPLOAD_DIR):
+        os.makedirs(folder, exist_ok=True)
+except OSError:
+    UPLOAD_ROOT = "/tmp/uploads"
+    DORM_UPLOAD_DIR = os.path.join(UPLOAD_ROOT, "dorms")
+    ROOM_UPLOAD_DIR = os.path.join(UPLOAD_ROOT, "rooms")
+    PROOF_UPLOAD_DIR = os.path.join(UPLOAD_ROOT, "proofs")
+    for folder in (DORM_UPLOAD_DIR, ROOM_UPLOAD_DIR, PROOF_UPLOAD_DIR):
+        os.makedirs(folder, exist_ok=True)
+
+ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg", "webp", "gif"}
+
+DB_CONFIG = {
+    "host": os.environ.get("DB_HOST", "127.0.0.1"),
+    "port": int(os.environ.get("DB_PORT", 3306)),
+    "user": os.environ.get("DB_USER", "root"),
+    "password": os.environ.get("DB_PASSWORD", ""),
+    "database": os.environ.get("DB_NAME", "settleup"),
+    "charset": "utf8mb4",
+    "cursorclass": pymysql.cursors.DictCursor,
+    "autocommit": False,
+}
+if os.environ.get("DB_HOST") and os.environ.get("DB_HOST") not in ("127.0.0.1", "localhost"):
+    DB_CONFIG["ssl"] = {"ssl": {}}
 
 
-# ---------- Schema self-check (runs once when the app starts) ----------
-# The live TiDB database was loaded from an older SQL dump, so it can be missing
-# columns the code needs. This only ADDS missing columns or relaxes NOT NULL on an
-# old column. It never drops, renames or deletes anything, and is safe to re-run.
-
-REQUIRED_COLUMNS = [
-    ("verification_requests", "dorm_name", "VARCHAR(300) NULL"),
-    ("verification_requests", "role_claimed", "VARCHAR(100) NULL"),
-    ("verification_requests", "proof_notes", "TEXT NULL"),
-    ("verification_requests", "submitted_at", "TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP"),
-    ("verification_requests", "reviewed_at", "TIMESTAMP NULL DEFAULT NULL"),
-    ("Dorm", "user_id", "INT NULL"),
-]
-
-# Old columns the new verification form no longer fills, so they must accept NULL.
-NULLABLE_COLUMNS = [
-    ("verification_requests", "proof_document", "VARCHAR(255) NULL"),
-]
+# ==============================================================================
+# 2. DATABASE CONNECTION & HELPERS
+# ==============================================================================
+def get_db():
+    return pymysql.connect(**DB_CONFIG)
 
 
-def _apply_schema_change(cur, sql):
-    try:
-        cur.execute(sql)
-        app.logger.warning("Schema check applied: %s", sql)
-    except Exception as exc:  # e.g. another Gunicorn worker made the same change a moment ago
-        app.logger.warning("Schema check skipped (%s): %s", exc, sql)
+def allowed_file(filename):
+    return "." in filename and filename.rsplit(".", 1)[1].lower() in ALLOWED_EXTENSIONS
 
 
-def ensure_schema():
-    try:
-        conn = get_connection()
-    except Exception:
-        app.logger.exception("Schema check skipped: could not connect to the database")
+def save_uploaded_file(file_storage, target_folder, subfolder_name):
+    if not file_storage or file_storage.filename == "":
+        return None
+    if not allowed_file(file_storage.filename):
+        return None
+
+    if os.environ.get("CLOUDINARY_URL"):
+        result = cloudinary.uploader.upload(
+            file_storage,
+            folder=f"settleup/{subfolder_name}",
+            resource_type="image",
+            secure=True,
+        )
+        return result["secure_url"]
+
+    ext = secure_filename(file_storage.filename).rsplit(".", 1)[1].lower()
+    unique_name = f"{uuid.uuid4().hex}.{ext}"
+    save_path = os.path.join(target_folder, unique_name)
+    file_storage.save(save_path)
+    return f"uploads/{subfolder_name}/{unique_name}"
+
+
+def delete_physical_file(relative_path):
+    if not relative_path or relative_path.startswith("http"):
         return
+    full_path = os.path.join(BASE_DIR, "static", relative_path.replace("/", os.sep))
+    if os.path.exists(full_path):
+        try:
+            os.remove(full_path)
+        except OSError:
+            pass
+
+
+def _parse_float(raw_value, default=0.0):
     try:
-        with conn.cursor() as cur:
-            cur.execute("SELECT DATABASE() AS db")
-            app.logger.warning("Schema check running on database: %s", cur.fetchone()["db"])
-            cur.execute(
-                "SELECT TABLE_NAME AS t, COLUMN_NAME AS c, IS_NULLABLE AS n "
-                "FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE()"
-            )
-            existing = {(r["t"].lower(), r["c"].lower()): r["n"] for r in cur.fetchall()}
-
-            for table, column, definition in REQUIRED_COLUMNS:
-                if (table.lower(), column.lower()) not in existing:
-                    _apply_schema_change(cur, f"ALTER TABLE `{table}` ADD COLUMN `{column}` {definition}")
-
-            for table, column, definition in NULLABLE_COLUMNS:
-                if existing.get((table.lower(), column.lower())) == "NO":
-                    _apply_schema_change(cur, f"ALTER TABLE `{table}` MODIFY COLUMN `{column}` {definition}")
-        conn.commit()
-    finally:
-        conn.close()
+        val = float(str(raw_value).strip())
+        return val if val >= 0 else default
+    except (TypeError, ValueError):
+        return default
 
 
-ensure_schema()
+def _parse_int(raw_value, default=1):
+    try:
+        val = int(str(raw_value).strip())
+        return val if val >= 1 else default
+    except (TypeError, ValueError):
+        return default
 
 
-# ---------- Auth & RBAC ----------
+def _get_or_create_category(cur, table_name, raw_category_id, new_category_name):
+    if raw_category_id and str(raw_category_id).isdigit():
+        return int(raw_category_id)
+    cat_name = (new_category_name or "").strip() or "General"
+    cur.execute(f"INSERT IGNORE INTO `{table_name}` (category_name) VALUES (%s)", (cat_name,))
+    cur.execute(f"SELECT category_id FROM `{table_name}` WHERE category_name = %s", (cat_name,))
+    row = cur.fetchone()
+    return row["category_id"]
 
-def is_current_user_admin():
-    user = session.get("user")
-    return bool(session.get("is_admin") or (user and user.get("user_role") == "admin"))
+
+# ==============================================================================
+# 3. AUTHENTICATION DECORATORS & TEMPLATE CONTEXT INJECTION
+# ==============================================================================
+def login_required(view_func):
+    @wraps(view_func)
+    def wrapped_view(*args, **kwargs):
+        if "user_id" not in session:
+            flash("Please log in to access this page.", "warning")
+            return redirect(url_for("login"))
+        return view_func(*args, **kwargs)
+    return wrapped_view
 
 
-def can_manage_dorm(dorm_owner_id):
-    user = session.get("user")
-    if is_current_user_admin():
-        return True
-    if user and dorm_owner_id is not None and user["user_id"] == dorm_owner_id:
-        return True
-    return False
+def admin_required(view_func):
+    @wraps(view_func)
+    def wrapped_view(*args, **kwargs):
+        if "user_id" not in session:
+            flash("Please log in first.", "warning")
+            return redirect(url_for("login"))
+        if session.get("role") != "admin":
+            flash("Administrator privileges are required for this page.", "danger")
+            return redirect(url_for("index"))
+        return view_func(*args, **kwargs)
+    return wrapped_view
 
 
 @app.context_processor
-def inject_auth():
-    user = session.get("user")
-    pending_count = 0
-    if user or is_current_user_admin():
-        conn = get_connection()
+def inject_current_user():
+    current_user = None
+    if "user_id" in session:
+        conn = get_db()
         try:
             with conn.cursor() as cur:
-                if user:
-                    cur.execute("SELECT is_verified, user_role FROM users WHERE user_id = %s", (user["user_id"],))
-                    row = cur.fetchone()
-                    if row:
-                        user["is_verified"] = bool(row["is_verified"])
-                        user["user_role"] = row["user_role"]
-                        session["user"] = user
-                if is_current_user_admin():
-                    cur.execute("SELECT COUNT(*) AS n FROM verification_requests WHERE status = 'pending'")
-                    pending_count = cur.fetchone()["n"]
-        except Exception:
-            pass
+                cur.execute(
+                    "SELECT user_id, username, email, role, is_verified FROM users WHERE user_id = %s",
+                    (session["user_id"],),
+                )
+                current_user = cur.fetchone()
+                if current_user:
+                    session["role"] = current_user["role"]
+                    session["is_verified"] = current_user["is_verified"]
+                    session["username"] = current_user["username"]
+                else:
+                    session.clear()
+        finally:
+            conn.close()
+    return {"current_user": current_user}
+
+
+# ==============================================================================
+# 4. AUTHENTICATION ROUTES
+# ==============================================================================
+@app.route("/register", methods=["GET", "POST"])
+def register():
+    if request.method == "POST":
+        username = request.form.get("username", "").strip()
+        email = request.form.get("email", "").strip().lower()
+        password = request.form.get("password", "")
+
+        if not username or not email or not password:
+            flash("All fields are required.", "danger")
+            return redirect(url_for("register"))
+
+        conn = get_db()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT user_id FROM users WHERE username = %s OR email = %s",
+                    (username, email),
+                )
+                if cur.fetchone():
+                    flash("Username or email is already registered.", "danger")
+                    return redirect(url_for("register"))
+
+                cur.execute("SELECT COUNT(*) AS total FROM users")
+                is_first_user = cur.fetchone()["total"] == 0
+                role = "admin" if is_first_user else "user"
+                is_verified = 1 if is_first_user else 0
+
+                password_hash = generate_password_hash(password)
+                cur.execute(
+                    """
+                    INSERT INTO users (username, email, password_hash, role, is_verified)
+                    VALUES (%s, %s, %s, %s, %s)
+                    """,
+                    (username, email, password_hash, role, is_verified),
+                )
+                conn.commit()
+                flash(
+                    "Admin account created! You can now log in."
+                    if is_first_user
+                    else "Account created! Please log in.",
+                    "success",
+                )
+                return redirect(url_for("login"))
         finally:
             conn.close()
 
-    return {
-        "is_admin": is_current_user_admin(),
-        "current_user": user,
-        "pending_verifications_count": pending_count,
-    }
-
-
-@app.before_request
-def protect_dorm_management_routes():
-    if request.path.startswith("/admin/") and request.path != "/admin/login":
-        if not session.get("user") and not session.get("is_admin"):
-            return redirect(url_for("login", next=request.path))
-
-
-@app.route("/admin/login", methods=["GET", "POST"])
-def admin_login():
-    if is_current_user_admin():
-        return redirect(url_for("index"))
-
-    error = None
-    if request.method == "POST":
-        expected = os.getenv("ADMIN_PASSWORD", "")
-        entered = request.form.get("password", "")
-        if expected and hmac.compare_digest(entered, expected):
-            session["is_admin"] = True
-            next_url = request.args.get("next") or ""
-            if next_url.startswith("/") and not next_url.startswith("//"):
-                return redirect(next_url)
-            return redirect(url_for("index"))
-        error = "Incorrect admin password."
-
-    return render_template("login.html", error=error)
-
-
-@app.route("/register", methods=["GET", "POST"])
-def register():
-    if session.get("user"):
-        return redirect(url_for("index"))
-
-    error = None
-    if request.method == "POST":
-        username = (request.form.get("username") or "").strip()
-        email = (request.form.get("email") or "").strip().lower()
-        password = request.form.get("password") or ""
-        account_type = request.form.get("account_type") or "student"
-
-        if not username or not email or len(password) < 6:
-            error = "Please enter a username, email, and a password (at least 6 characters)."
-        else:
-            conn = get_connection()
-            try:
-                with conn.cursor() as cur:
-                    cur.execute(
-                        "SELECT user_id FROM users WHERE username = %s OR email = %s",
-                        (username, email),
-                    )
-                    if cur.fetchone():
-                        error = "That username or email is already registered."
-                    else:
-                        pw_hash = generate_password_hash(password)
-                        cur.execute(
-                            "INSERT INTO users (username, email, password_hash) VALUES (%s, %s, %s)",
-                            (username, email, pw_hash),
-                        )
-                        conn.commit()
-                        session["user"] = {
-                            "user_id": cur.lastrowid,
-                            "username": username,
-                            "user_role": "user",
-                            "is_verified": False,
-                        }
-                        if account_type == "landlord":
-                            return redirect(url_for("verify_landlord"))
-                        return redirect(url_for("index"))
-            finally:
-                conn.close()
-
-    return render_template("auth_user.html", mode="register", error=error)
+    return render_template("register.html")
 
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
-    if session.get("user"):
-        return redirect(url_for("index"))
-
-    error = None
     if request.method == "POST":
-        email = (request.form.get("email") or "").strip().lower()
-        password = request.form.get("password") or ""
+        login_id = request.form.get("login_id", "").strip()
+        password = request.form.get("password", "")
 
-        conn = get_connection()
+        conn = get_db()
         try:
             with conn.cursor() as cur:
                 cur.execute(
-                    "SELECT user_id, username, password_hash, user_role, is_verified FROM users WHERE email = %s",
-                    (email,),
+                    "SELECT * FROM users WHERE username = %s OR email = %s",
+                    (login_id, login_id.lower()),
                 )
                 user = cur.fetchone()
+
+                if user and check_password_hash(user["password_hash"], password):
+                    session["user_id"] = user["user_id"]
+                    session["username"] = user["username"]
+                    session["role"] = user["role"]
+                    session["is_verified"] = user["is_verified"]
+                    flash(f"Welcome back, {user['username']}!", "success")
+                    return redirect(url_for("index"))
+
+                flash("Invalid username/email or password.", "danger")
         finally:
             conn.close()
 
-        if user and check_password_hash(user["password_hash"], password):
-            session["user"] = {
-                "user_id": user["user_id"],
-                "username": user["username"],
-                "user_role": user["user_role"],
-                "is_verified": bool(user["is_verified"]),
-            }
-            if user["user_role"] == "admin":
-                session["is_admin"] = True
-            next_url = request.args.get("next") or ""
-            if next_url.startswith("/") and not next_url.startswith("//"):
-                return redirect(next_url)
-            return redirect(url_for("index"))
-        error = "Invalid email or password."
-
-    return render_template("auth_user.html", mode="login", error=error)
+    return render_template("login.html")
 
 
 @app.route("/logout")
 def logout():
-    session.pop("is_admin", None)
-    session.pop("user", None)
+    session.clear()
+    flash("You have been logged out.", "info")
     return redirect(url_for("index"))
 
 
-# ---------- Helpers ----------
-
-def peso_text(value):
-    """7000 -> â‚±7,000   7500.5 -> â‚±7,500.50"""
-    if value is None:
-        return ""
-    if value == int(value):
-        return f"â‚±{value:,.0f}"
-    return f"â‚±{value:,.2f}"
-
-
-def safe_link(value):
-    """Keep only real web links (starting with http). Anything else -> None."""
-    if value and value.strip().lower().startswith("http"):
-        return value.strip()
-    return None
-
-
-def fetch_names(cur, sql, dorm_id):
-    """Run a query that returns a 'name' column and give back a plain list."""
-    cur.execute(sql, (dorm_id,))
-    return [row["name"] for row in cur.fetchall()]
-
-
-def enrich_dorms_metadata(cur, dorms):
-    """Attach cover_image (from dorm_images) and is_verified / owner_username (from users)."""
-    if not dorms:
-        return dorms
-
-    dorm_ids = [d["dorm_id"] for d in dorms]
-    placeholders = ", ".join(["%s"] * len(dorm_ids))
-
-    cur.execute(
-        f"""
-        SELECT d.dorm_id, u.username AS owner_username, COALESCE(u.is_verified, 0) AS is_verified
-        FROM Dorm d
-        LEFT JOIN users u ON u.user_id = d.user_id
-        WHERE d.dorm_id IN ({placeholders})
-        """,
-        dorm_ids,
-    )
-    owner_map = {row["dorm_id"]: row for row in cur.fetchall()}
-
-    cur.execute(
-        f"""
-        SELECT dorm_id, image_path
-        FROM dorm_images
-        WHERE dorm_id IN ({placeholders})
-        ORDER BY is_cover DESC, dorm_image_id ASC
-        """,
-        dorm_ids,
-    )
-    image_map = {}
-    for row in cur.fetchall():
-        if row["dorm_id"] not in image_map:
-            image_map[row["dorm_id"]] = row["image_path"]
-
-    for d in dorms:
-        meta = owner_map.get(d["dorm_id"], {})
-        d["is_verified"] = bool(meta.get("is_verified", False))
-        d["owner_username"] = meta.get("owner_username")
-        d["cover_image"] = image_map.get(d["dorm_id"])
-
-    return dorms
-
-
-@app.template_filter("peso")
-def peso(value):
-    return peso_text(value)
-
-
-@app.template_filter("price")
-def price(dorm):
-    """One price if min == max, otherwise a range."""
-    low, high = dorm["dorm_min_rate"], dorm["dorm_max_rate"]
-    if low == high:
-        return peso_text(low)
-    return f"{peso_text(low)} â€“ {peso_text(high)}"
-
-
-# ---------- SQL ----------
-
-DETAIL_SQL = """
-    SELECT d.*, rct.rate_charge_type_name,
-           l.street, l.purok, l.sitio, l.barangay, l.city, l.landmark,
-           lc.landlord_caretaker_firstname, lc.landlord_caretaker_lastname,
-           lc.landlord_caretaker_socmed, lc.consent_to_display, r.role_name,
-           dp.pets_allowed, dt.dormer_type, cp.curfew_type,
-           vp.visitor_policy_type, rcp.room_cook_policy, ms.min_stay_type,
-           u.username AS owner_username, COALESCE(u.is_verified, 0) AS is_verified
-    FROM Dorm d
-    JOIN rate_charge_type rct        ON rct.rate_charge_type_id = d.rate_charge_type_id
-    JOIN dormlocation l              ON l.dormlocation_id = d.dormlocation_id
-    JOIN Landlord_caretaker_info lc  ON lc.landlord_caretaker_id = d.landlord_caretaker_id
-    JOIN role r                      ON r.role_id = lc.role_id
-    LEFT JOIN dorm_policies dp       ON dp.dorm_id = d.dorm_id
-    LEFT JOIN dormer_type dt         ON dt.dormer_type_id = dp.dormer_type_id
-    LEFT JOIN curfew_policy cp       ON cp.curfew_id = dp.curfew_id
-    LEFT JOIN visitor_policy vp      ON vp.visitor_policy_id = dp.visitor_policy_id
-    LEFT JOIN room_cooking_policy rcp ON rcp.room_cooking_policy_id = dp.room_cooking_policy_id
-    LEFT JOIN min_stay_policy ms     ON ms.min_stay_id = dp.min_stay_id
-    LEFT JOIN users u                ON u.user_id = d.user_id
-    WHERE d.dorm_id = %s
-"""
-
-EDIT_SQL = """
-    SELECT d.*,
-           l.street, l.purok, l.sitio, l.barangay, l.city, l.landmark,
-           lc.landlord_caretaker_firstname, lc.landlord_caretaker_lastname,
-           lc.landlord_caretaker_socmed, lc.role_id, lc.consent_to_display,
-           dp.dormer_type_id, dp.curfew_id, dp.visitor_policy_id,
-           dp.room_cooking_policy_id, dp.min_stay_id, dp.pets_allowed
-    FROM Dorm d
-    JOIN dormlocation l             ON l.dormlocation_id = d.dormlocation_id
-    JOIN Landlord_caretaker_info lc ON lc.landlord_caretaker_id = d.landlord_caretaker_id
-    LEFT JOIN dorm_policies dp      ON dp.dorm_id = d.dorm_id
-    WHERE d.dorm_id = %s
-"""
-
-LIST_SQL = {
-    "room_types": """SELECT t.roomtype_name AS name FROM dorm_room_types x
-                     JOIN room_types t ON t.roomtype_id = x.roomtype_id
-                     WHERE x.dorm_id = %s ORDER BY name""",
-    "bed_types": """SELECT t.bed_type_name AS name FROM dorm_bed_types x
-                    JOIN bed_types t ON t.bed_type_id = x.bed_type_id
-                    WHERE x.dorm_id = %s ORDER BY name""",
-    "amenities": """SELECT t.amenity_name AS name FROM dorm_amenities x
-                    JOIN amenities t ON t.amenity_id = x.amenity_id
-                    WHERE x.dorm_id = %s ORDER BY name""",
-    "safety_features": """SELECT t.safety_feature_name AS name FROM dorm_safety_features x
-                          JOIN safety_features t ON t.safety_feature_id = x.safety_feature_id
-                          WHERE x.dorm_id = %s ORDER BY name""",
-    "inclusions": """SELECT t.rate_inclusion_type AS name FROM dorm_rate_inclusions x
-                     JOIN monthly_rate_inclusions t ON t.rate_inclusion_id = x.rate_inclusion_id
-                     WHERE x.dorm_id = %s ORDER BY name""",
-}
-
-
-# ---------- Pages ----------
-
+# ==============================================================================
+# 5. PUBLIC BROWSING & DYNAMIC SEARCH/FILTER ROUTES
+# ==============================================================================
 @app.route("/")
 def index():
-    conn = get_connection()
+    search_q = request.args.get("q", "").strip()
+    gender_filter = request.args.get("gender", "").strip()
+    curfew_filter = request.args.get("curfew", "").strip()
+    water_filter = request.args.get("water", "").strip()
+    electricity_filter = request.args.get("electricity", "").strip()
+    max_fare = request.args.get("max_fare", "").strip()
+    min_price = request.args.get("min_price", "").strip()
+    max_price = request.args.get("max_price", "").strip()
+    room_type_filter = request.args.get("room_type", "").strip()
+    selected_dorm_amenities = [x for x in request.args.getlist("dorm_amenity") if x.isdigit()]
+    selected_room_amenities = [x for x in request.args.getlist("room_amenity") if x.isdigit()]
+    sort_by = request.args.get("sort", "newest")
+
+    conn = get_db()
     try:
         with conn.cursor() as cur:
-            options = load_filter_options(cur)
-            filters = read_filters(request.args, options)
-            sql, params = build_query(filters)
-            cur.execute(sql, params)
-            dorms = cur.fetchall()
-            enrich_dorms_metadata(cur, dorms)
-    finally:
-        conn.close()
-    return render_template("index.html", dorms=dorms, options=options, f=filters)
-
-
-@app.route("/dorm/<int:dorm_id>")
-def dorm_detail(dorm_id):
-    user = session.get("user")
-    conn = get_connection()
-    try:
-        with conn.cursor() as cur:
-            cur.execute(DETAIL_SQL, (dorm_id,))
-            dorm = cur.fetchone()
-            if dorm is None:
-                abort(404)
-            lists = {key: fetch_names(cur, sql, dorm_id) for key, sql in LIST_SQL.items()}
+            cur.execute("SELECT DISTINCT room_type FROM rooms ORDER BY room_type ASC")
+            all_room_types = [r["room_type"] for r in cur.fetchall()]
 
             cur.execute(
                 """
-                SELECT image_path FROM dorm_images
-                WHERE dorm_id = %s
-                ORDER BY is_cover DESC, dorm_image_id ASC
-                LIMIT 1
+                SELECT da.*, dac.category_name
+                FROM dorm_amenities da
+                JOIN dorm_amenity_categories dac ON da.category_id = dac.category_id
+                ORDER BY dac.category_name ASC, da.amenity_name ASC
+                """
+            )
+            all_dorm_amenities = cur.fetchall()
+
+            cur.execute(
+                """
+                SELECT ra.*, rac.category_name
+                FROM room_amenities ra
+                JOIN room_amenity_categories rac ON ra.category_id = rac.category_id
+                ORDER BY rac.category_name ASC, ra.amenity_name ASC
+                """
+            )
+            all_room_amenities = cur.fetchall()
+
+            sql = """
+                SELECT
+                    d.*,
+                    u.username AS uploader_name,
+                    u.is_verified AS uploader_verified,
+                    l.landlord_name,
+                    COALESCE(ROUND(AVG(rev.rating), 1), 0) AS avg_rating,
+                    COUNT(DISTINCT rev.review_id) AS review_count,
+                    MIN(dr.monthly_rate) AS starting_rate,
+                    (
+                        SELECT image_path FROM dorm_images di
+                        WHERE di.dorm_id = d.dorm_id
+                        ORDER BY di.is_cover DESC, di.dorm_image_id ASC
+                        LIMIT 1
+                    ) AS cover_image
+                FROM dorms d
+                JOIN users u ON d.user_id = u.user_id
+                JOIN landlords l ON d.landlord_id = l.landlord_id
+                LEFT JOIN reviews rev ON d.dorm_id = rev.dorm_id
+                LEFT JOIN dorm_rooms dr ON d.dorm_id = dr.dorm_id
+                WHERE 1=1
+            """
+            params = []
+
+            if search_q:
+                sql += " AND (d.dorm_name LIKE %s OR d.address LIKE %s OR d.description LIKE %s)"
+                like_term = f"%{search_q}%"
+                params.extend([like_term, like_term, like_term])
+
+            if gender_filter in ("All-Male", "All-Female", "Co-Ed"):
+                sql += " AND d.gender_policy = %s"
+                params.append(gender_filter)
+
+            if curfew_filter == "no_curfew":
+                sql += " AND (d.curfew_time IS NULL OR TRIM(d.curfew_time) = '' OR LOWER(d.curfew_time) LIKE '%%no curfew%%' OR LOWER(d.curfew_time) = 'none')"
+            elif curfew_filter == "has_curfew":
+                sql += " AND (d.curfew_time IS NOT NULL AND TRIM(d.curfew_time) != '' AND LOWER(d.curfew_time) NOT LIKE '%%no curfew%%' AND LOWER(d.curfew_time) != 'none')"
+
+            if water_filter in ("Included in Rate", "Metered"):
+                sql += " AND d.water_billing = %s"
+                params.append(water_filter)
+
+            if electricity_filter in ("Included in Rate", "Metered"):
+                sql += " AND d.electricity_billing = %s"
+                params.append(electricity_filter)
+
+            if max_fare:
+                try:
+                    sql += " AND d.fare_to_campus <= %s"
+                    params.append(float(max_fare))
+                except ValueError:
+                    pass
+
+            if min_price:
+                try:
+                    sql += """
+                        AND EXISTS (
+                            SELECT 1 FROM dorm_rooms dr_min
+                            WHERE dr_min.dorm_id = d.dorm_id AND dr_min.monthly_rate >= %s
+                        )
+                    """
+                    params.append(float(min_price))
+                except ValueError:
+                    pass
+
+            if max_price:
+                try:
+                    sql += """
+                        AND EXISTS (
+                            SELECT 1 FROM dorm_rooms dr_max
+                            WHERE dr_max.dorm_id = d.dorm_id AND dr_max.monthly_rate <= %s
+                        )
+                    """
+                    params.append(float(max_price))
+                except ValueError:
+                    pass
+
+            if room_type_filter:
+                sql += """
+                    AND EXISTS (
+                        SELECT 1 FROM dorm_rooms dr_f
+                        JOIN rooms r_f ON dr_f.room_id = r_f.room_id
+                        WHERE dr_f.dorm_id = d.dorm_id AND r_f.room_type = %s
+                    )
+                """
+                params.append(room_type_filter)
+
+            for da_id in selected_dorm_amenities:
+                sql += """
+                    AND EXISTS (
+                        SELECT 1 FROM dorm_has_amenities dha_f
+                        WHERE dha_f.dorm_id = d.dorm_id AND dha_f.dorm_amenity_id = %s
+                    )
+                """
+                params.append(int(da_id))
+
+            for ra_id in selected_room_amenities:
+                sql += """
+                    AND EXISTS (
+                        SELECT 1 FROM dorm_rooms dr_ra
+                        JOIN room_has_amenities rha_f ON dr_ra.dorm_room_id = rha_f.dorm_room_id
+                        WHERE dr_ra.dorm_id = d.dorm_id AND rha_f.room_amenity_id = %s
+                    )
+                """
+                params.append(int(ra_id))
+
+            sql += " GROUP BY d.dorm_id, u.username, u.is_verified, l.landlord_name"
+
+            if sort_by == "rating":
+                sql += " ORDER BY avg_rating DESC, review_count DESC"
+            elif sort_by == "fare":
+                sql += " ORDER BY d.fare_to_campus ASC"
+            elif sort_by == "price_low":
+                sql += " ORDER BY ISNULL(starting_rate), starting_rate ASC"
+            else:
+                sql += " ORDER BY d.created_at DESC"
+
+            cur.execute(sql, params)
+            dorms = cur.fetchall()
+
+            saved_ids = set()
+            if "user_id" in session:
+                cur.execute(
+                    "SELECT dorm_id FROM saved_dorms WHERE user_id = %s",
+                    (session["user_id"],),
+                )
+                saved_ids = {row["dorm_id"] for row in cur.fetchall()}
+
+        return render_template(
+            "index.html",
+            dorms=dorms,
+            saved_ids=saved_ids,
+            search_q=search_q,
+            gender_filter=gender_filter,
+            curfew_filter=curfew_filter,
+            water_filter=water_filter,
+            electricity_filter=electricity_filter,
+            max_fare=max_fare,
+            min_price=min_price,
+            max_price=max_price,
+            room_type_filter=room_type_filter,
+            selected_dorm_amenities=selected_dorm_amenities,
+            selected_room_amenities=selected_room_amenities,
+            all_room_types=all_room_types,
+            all_dorm_amenities=all_dorm_amenities,
+            all_room_amenities=all_room_amenities,
+            sort_by=sort_by,
+        )
+    finally:
+        conn.close()
+
+
+@app.route("/dorms/<int:dorm_id>")
+def dorm_detail(dorm_id):
+    conn = get_db()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT
+                    d.*,
+                    u.username AS uploader_name,
+                    u.is_verified AS uploader_verified,
+                    l.landlord_name,
+                    l.contact_info AS landlord_contact,
+                    COALESCE(ROUND(AVG(rev.rating), 1), 0) AS avg_rating,
+                    COUNT(DISTINCT rev.review_id) AS review_count
+                FROM dorms d
+                JOIN users u ON d.user_id = u.user_id
+                JOIN landlords l ON d.landlord_id = l.landlord_id
+                LEFT JOIN reviews rev ON d.dorm_id = rev.dorm_id
+                WHERE d.dorm_id = %s
+                GROUP BY d.dorm_id, u.username, u.is_verified, l.landlord_name, l.contact_info
                 """,
                 (dorm_id,),
             )
-            img_row = cur.fetchone()
-            dorm["cover_image"] = img_row["image_path"] if img_row else None
-            dorm["is_verified"] = bool(dorm.get("is_verified", False))
+            dorm = cur.fetchone()
+            if not dorm:
+                abort(404)
+
+            cur.execute(
+                "SELECT * FROM dorm_images WHERE dorm_id = %s ORDER BY is_cover DESC, dorm_image_id ASC",
+                (dorm_id,),
+            )
+            dorm_images = cur.fetchall()
 
             cur.execute(
                 """
-                SELECT r.review_id, r.user_id, r.rating, r.comment, r.updated_at, u.username, u.is_verified
-                FROM reviews r
-                JOIN users u ON u.user_id = r.user_id
-                WHERE r.dorm_id = %s
-                ORDER BY r.updated_at DESC
+                SELECT da.*, dac.category_name
+                FROM dorm_amenities da
+                JOIN dorm_amenity_categories dac ON da.category_id = dac.category_id
+                JOIN dorm_has_amenities dha ON da.dorm_amenity_id = dha.dorm_amenity_id
+                WHERE dha.dorm_id = %s
+                ORDER BY dac.category_name ASC, da.amenity_name ASC
+                """,
+                (dorm_id,),
+            )
+            dorm_amenities = cur.fetchall()
+
+            cur.execute(
+                """
+                SELECT dr.*, r.room_type, r.room_capacity
+                FROM dorm_rooms dr
+                JOIN rooms r ON dr.room_id = r.room_id
+                WHERE dr.dorm_id = %s
+                ORDER BY dr.monthly_rate ASC
+                """,
+                (dorm_id,),
+            )
+            assigned_rooms = cur.fetchall()
+
+            for room in assigned_rooms:
+                cur.execute(
+                    "SELECT * FROM room_images WHERE dorm_room_id = %s ORDER BY room_image_id ASC",
+                    (room["dorm_room_id"],),
+                )
+                room["images"] = cur.fetchall()
+
+                cur.execute(
+                    """
+                    SELECT ra.*, rac.category_name
+                    FROM room_amenities ra
+                    JOIN room_amenity_categories rac ON ra.category_id = rac.category_id
+                    JOIN room_has_amenities rha ON ra.room_amenity_id = rha.room_amenity_id
+                    WHERE rha.dorm_room_id = %s
+                    ORDER BY rac.category_name ASC, ra.amenity_name ASC
+                    """,
+                    (room["dorm_room_id"],),
+                )
+                room["amenities"] = cur.fetchall()
+
+            cur.execute(
+                """
+                SELECT rev.*, u.username, u.is_verified
+                FROM reviews rev
+                JOIN users u ON rev.user_id = u.user_id
+                WHERE rev.dorm_id = %s
+                ORDER BY rev.created_at DESC
                 """,
                 (dorm_id,),
             )
@@ -435,733 +565,1067 @@ def dorm_detail(dorm_id):
 
             is_saved = False
             user_review = None
-            if user:
+            if "user_id" in session:
                 cur.execute(
                     "SELECT 1 FROM saved_dorms WHERE user_id = %s AND dorm_id = %s",
-                    (user["user_id"], dorm_id),
+                    (session["user_id"], dorm_id),
                 )
-                is_saved = cur.fetchone() is not None
-                for rev in reviews:
-                    if rev["user_id"] == user["user_id"]:
-                        user_review = rev
-                        break
+                is_saved = bool(cur.fetchone())
+
+                cur.execute(
+                    "SELECT * FROM reviews WHERE dorm_id = %s AND user_id = %s",
+                    (dorm_id, session["user_id"]),
+                )
+                user_review = cur.fetchone()
+
+        return render_template(
+            "dorm_detail.html",
+            dorm=dorm,
+            dorm_images=dorm_images,
+            dorm_amenities=dorm_amenities,
+            assigned_rooms=assigned_rooms,
+            reviews=reviews,
+            is_saved=is_saved,
+            user_review=user_review,
+        )
     finally:
         conn.close()
 
-    avg_rating = (
-        round(sum(r["rating"] for r in reviews) / len(reviews), 1)
-        if reviews
-        else None
-    )
 
-    utilities_separate = any(i.strip().lower() == "none" for i in lists["inclusions"])
-    lists["inclusions"] = [i for i in lists["inclusions"] if i.strip().lower() != "none"]
-
-    parts = (dorm["street"], dorm["purok"], dorm["sitio"], dorm["barangay"], dorm["city"])
-    address = ", ".join(p for p in parts if p)
-
-    landlord = None
-    if dorm["consent_to_display"]:
-        landlord = {
-            "name": f'{dorm["landlord_caretaker_firstname"]} {dorm["landlord_caretaker_lastname"]}',
-            "link": safe_link(dorm["landlord_caretaker_socmed"]),
-        }
-    for key in ("landlord_caretaker_firstname", "landlord_caretaker_lastname", "landlord_caretaker_socmed"):
-        dorm.pop(key)
-
-    return render_template(
-        "dorm.html",
-        dorm=dorm,
-        address=address,
-        landlord=landlord,
-        fb_link=safe_link(dorm.get("dorm_fb_page")),
-        utilities_separate=utilities_separate,
-        reviews=reviews,
-        avg_rating=avg_rating,
-        is_saved=is_saved,
-        user_review=user_review,
-        can_manage=can_manage_dorm(dorm.get("user_id")),
-        **lists,
-    )
+# ==============================================================================
+# 6. USER DORM CRUD
+# ==============================================================================
+def _can_manage_dorm(cur, dorm_id):
+    cur.execute("SELECT user_id FROM dorms WHERE dorm_id = %s", (dorm_id,))
+    row = cur.fetchone()
+    if not row:
+        return None
+    if session.get("role") == "admin" or row["user_id"] == session.get("user_id"):
+        return True
+    return False
 
 
-@app.route("/dorm/<int:dorm_id>/review", methods=["POST"])
-def submit_review(dorm_id):
-    user = session.get("user")
-    if not user:
-        return redirect(url_for("login", next=url_for("dorm_detail", dorm_id=dorm_id)))
+def _sync_dorm_amenities(cur, dorm_id, selected_ids, custom_names_csv, custom_category_id):
+    cur.execute("DELETE FROM dorm_has_amenities WHERE dorm_id = %s", (dorm_id,))
 
-    rating_str = request.form.get("rating") or ""
-    comment = (request.form.get("comment") or "").strip()
+    amenity_ids = set()
+    for raw_id in selected_ids:
+        if raw_id.isdigit():
+            amenity_ids.add(int(raw_id))
 
-    if rating_str.isdigit() and 1 <= int(rating_str) <= 5 and comment:
-        conn = get_connection()
-        try:
-            with conn.cursor() as cur:
+    if custom_names_csv:
+        for name in [n.strip() for n in custom_names_csv.split(",") if n.strip()]:
+            cur.execute(
+                "INSERT IGNORE INTO dorm_amenities (category_id, amenity_name) VALUES (%s, %s)",
+                (custom_category_id, name),
+            )
+            cur.execute(
+                "SELECT dorm_amenity_id FROM dorm_amenities WHERE amenity_name = %s",
+                (name,),
+            )
+            found = cur.fetchone()
+            if found:
+                amenity_ids.add(found["dorm_amenity_id"])
+
+    for aid in amenity_ids:
+        cur.execute(
+            "INSERT IGNORE INTO dorm_has_amenities (dorm_id, dorm_amenity_id) VALUES (%s, %s)",
+            (dorm_id, aid),
+        )
+
+
+@app.route("/dorms/add", methods=["GET", "POST"])
+@login_required
+def add_dorm():
+    conn = get_db()
+    try:
+        with conn.cursor() as cur:
+            if request.method == "POST":
+                dorm_name = request.form.get("dorm_name", "").strip()
+                address = request.form.get("address", "").strip()
+                fare_to_campus = _parse_float(request.form.get("fare_to_campus", "0"))
+                contact_info = request.form.get("contact_info", "").strip()
+                facebook_url = request.form.get("facebook_url", "").strip() or None
+                description = request.form.get("description", "").strip() or None
+                gender_policy = request.form.get("gender_policy", "Co-Ed")
+                if gender_policy not in ("Co-Ed", "All-Male", "All-Female"):
+                    gender_policy = "Co-Ed"
+
+                water_billing = request.form.get("water_billing", "Included in Rate")
+                if water_billing not in ("Included in Rate", "Metered"):
+                    water_billing = "Included in Rate"
+
+                electricity_billing = request.form.get("electricity_billing", "Metered")
+                if electricity_billing not in ("Included in Rate", "Metered"):
+                    electricity_billing = "Metered"
+
+                curfew_time = request.form.get("curfew_time", "").strip() or None
+                house_rules = request.form.get("house_rules", "").strip() or None
+
+                existing_landlord_id = request.form.get("existing_landlord_id", "").strip()
+                landlord_name = request.form.get("landlord_name", "").strip()
+                landlord_contact = request.form.get("landlord_contact", "").strip()
+
+                if not dorm_name or not address or not contact_info:
+                    flash("Dorm name, address, and contact info are required.", "danger")
+                    return redirect(url_for("add_dorm"))
+
+                if existing_landlord_id.isdigit():
+                    landlord_id = int(existing_landlord_id)
+                else:
+                    if not landlord_name or not landlord_contact:
+                        flash("Please select an existing landlord or enter a new landlord's name and contact.", "danger")
+                        return redirect(url_for("add_dorm"))
+                    cur.execute(
+                        "INSERT INTO landlords (landlord_name, contact_info) VALUES (%s, %s)",
+                        (landlord_name, landlord_contact),
+                    )
+                    landlord_id = cur.lastrowid
+
                 cur.execute(
                     """
-                    INSERT INTO reviews (dorm_id, user_id, rating, comment)
-                    VALUES (%s, %s, %s, %s)
-                    ON DUPLICATE KEY UPDATE rating = VALUES(rating), comment = VALUES(comment)
+                    INSERT INTO dorms (
+                        user_id, landlord_id, dorm_name, address, fare_to_campus,
+                        contact_info, facebook_url, description, gender_policy,
+                        water_billing, electricity_billing, curfew_time, house_rules
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     """,
-                    (dorm_id, user["user_id"], int(rating_str), comment),
+                    (
+                        session["user_id"], landlord_id, dorm_name, address,
+                        fare_to_campus, contact_info, facebook_url,
+                        description, gender_policy, water_billing,
+                        electricity_billing, curfew_time, house_rules,
+                    ),
                 )
+                new_dorm_id = cur.lastrowid
+
+                cat_id = _get_or_create_category(
+                    cur,
+                    "dorm_amenity_categories",
+                    request.form.get("custom_dorm_category_id"),
+                    request.form.get("new_dorm_category_name"),
+                )
+                _sync_dorm_amenities(
+                    cur,
+                    new_dorm_id,
+                    request.form.getlist("dorm_amenities"),
+                    request.form.get("custom_dorm_amenities", ""),
+                    cat_id,
+                )
+
+                uploaded_files = request.files.getlist("dorm_images")
+                cover_set = False
+                for file_item in uploaded_files:
+                    rel_path = save_uploaded_file(file_item, DORM_UPLOAD_DIR, "dorms")
+                    if rel_path:
+                        cur.execute(
+                            "INSERT INTO dorm_images (dorm_id, image_path, is_cover) VALUES (%s, %s, %s)",
+                            (new_dorm_id, rel_path, 1 if not cover_set else 0),
+                        )
+                        cover_set = True
+
+                conn.commit()
+                flash("Dorm uploaded! Now add the rooms available inside this dorm.", "success")
+                return redirect(url_for("manage_dorm_rooms", dorm_id=new_dorm_id))
+
+            cur.execute("SELECT * FROM landlords ORDER BY landlord_name ASC")
+            landlords = cur.fetchall()
+            cur.execute("SELECT * FROM dorm_amenity_categories ORDER BY category_name ASC")
+            dorm_categories = cur.fetchall()
+            cur.execute(
+                """
+                SELECT da.*, dac.category_name
+                FROM dorm_amenities da
+                JOIN dorm_amenity_categories dac ON da.category_id = dac.category_id
+                ORDER BY dac.category_name ASC, da.amenity_name ASC
+                """
+            )
+            dorm_amenities = cur.fetchall()
+
+        return render_template(
+            "dorm_form.html",
+            dorm=None,
+            landlords=landlords,
+            dorm_categories=dorm_categories,
+            dorm_amenities=dorm_amenities,
+            selected_amenity_ids=set(),
+        )
+    finally:
+        conn.close()
+
+
+@app.route("/dorms/<int:dorm_id>/edit", methods=["GET", "POST"])
+@login_required
+def edit_dorm(dorm_id):
+    conn = get_db()
+    try:
+        with conn.cursor() as cur:
+            permission = _can_manage_dorm(cur, dorm_id)
+            if permission is None:
+                abort(404)
+            if not permission:
+                flash("You can only edit your own dorm uploads.", "danger")
+                return redirect(url_for("dorm_detail", dorm_id=dorm_id))
+
+            if request.method == "POST":
+                dorm_name = request.form.get("dorm_name", "").strip()
+                address = request.form.get("address", "").strip()
+                fare_to_campus = _parse_float(request.form.get("fare_to_campus", "0"))
+                contact_info = request.form.get("contact_info", "").strip()
+                facebook_url = request.form.get("facebook_url", "").strip() or None
+                description = request.form.get("description", "").strip() or None
+                gender_policy = request.form.get("gender_policy", "Co-Ed")
+                if gender_policy not in ("Co-Ed", "All-Male", "All-Female"):
+                    gender_policy = "Co-Ed"
+
+                water_billing = request.form.get("water_billing", "Included in Rate")
+                if water_billing not in ("Included in Rate", "Metered"):
+                    water_billing = "Included in Rate"
+
+                electricity_billing = request.form.get("electricity_billing", "Metered")
+                if electricity_billing not in ("Included in Rate", "Metered"):
+                    electricity_billing = "Metered"
+
+                curfew_time = request.form.get("curfew_time", "").strip() or None
+                house_rules = request.form.get("house_rules", "").strip() or None
+
+                if not dorm_name or not address or not contact_info:
+                    flash("Dorm name, address, and contact info are required.", "danger")
+                    return redirect(url_for("edit_dorm", dorm_id=dorm_id))
+
+                existing_landlord_id = request.form.get("existing_landlord_id", "").strip()
+                landlord_name = request.form.get("landlord_name", "").strip()
+                landlord_contact = request.form.get("landlord_contact", "").strip()
+
+                if existing_landlord_id.isdigit():
+                    landlord_id = int(existing_landlord_id)
+                else:
+                    if not landlord_name or not landlord_contact:
+                        flash("Please select an existing landlord or enter a new landlord's name and contact.", "danger")
+                        return redirect(url_for("edit_dorm", dorm_id=dorm_id))
+                    cur.execute(
+                        "INSERT INTO landlords (landlord_name, contact_info) VALUES (%s, %s)",
+                        (landlord_name, landlord_contact),
+                    )
+                    landlord_id = cur.lastrowid
+
+                cur.execute(
+                    """
+                    UPDATE dorms SET
+                        landlord_id=%s, dorm_name=%s, address=%s, fare_to_campus=%s,
+                        contact_info=%s, facebook_url=%s, description=%s, gender_policy=%s,
+                        water_billing=%s, electricity_billing=%s, curfew_time=%s, house_rules=%s
+                    WHERE dorm_id=%s
+                    """,
+                    (
+                        landlord_id, dorm_name, address, fare_to_campus,
+                        contact_info, facebook_url, description, gender_policy,
+                        water_billing, electricity_billing, curfew_time, house_rules, dorm_id,
+                    ),
+                )
+
+                cat_id = _get_or_create_category(
+                    cur,
+                    "dorm_amenity_categories",
+                    request.form.get("custom_dorm_category_id"),
+                    request.form.get("new_dorm_category_name"),
+                )
+                _sync_dorm_amenities(
+                    cur,
+                    dorm_id,
+                    request.form.getlist("dorm_amenities"),
+                    request.form.get("custom_dorm_amenities", ""),
+                    cat_id,
+                )
+
+                for img_id in request.form.getlist("delete_image_ids"):
+                    if img_id.isdigit():
+                        cur.execute(
+                            "SELECT image_path FROM dorm_images WHERE dorm_image_id = %s AND dorm_id = %s",
+                            (int(img_id), dorm_id),
+                        )
+                        img_row = cur.fetchone()
+                        if img_row:
+                            delete_physical_file(img_row["image_path"])
+                            cur.execute("DELETE FROM dorm_images WHERE dorm_image_id = %s", (int(img_id),))
+
+                for file_item in request.files.getlist("dorm_images"):
+                    rel_path = save_uploaded_file(file_item, DORM_UPLOAD_DIR, "dorms")
+                    if rel_path:
+                        cur.execute(
+                            "INSERT INTO dorm_images (dorm_id, image_path, is_cover) VALUES (%s, %s, 0)",
+                            (dorm_id, rel_path),
+                        )
+
+                cur.execute(
+                    "SELECT COUNT(*) AS cnt FROM dorm_images WHERE dorm_id = %s AND is_cover = 1",
+                    (dorm_id,),
+                )
+                if cur.fetchone()["cnt"] == 0:
+                    cur.execute(
+                        "SELECT dorm_image_id FROM dorm_images WHERE dorm_id = %s ORDER BY dorm_image_id ASC LIMIT 1",
+                        (dorm_id,),
+                    )
+                    first_img = cur.fetchone()
+                    if first_img:
+                        cur.execute(
+                            "UPDATE dorm_images SET is_cover = 1 WHERE dorm_image_id = %s",
+                            (first_img["dorm_image_id"],),
+                        )
+
+                conn.commit()
+                flash("Dorm updated successfully!", "success")
+                return redirect(url_for("dorm_detail", dorm_id=dorm_id))
+
+            cur.execute("SELECT * FROM dorms WHERE dorm_id = %s", (dorm_id,))
+            dorm = cur.fetchone()
+            cur.execute("SELECT * FROM landlords ORDER BY landlord_name ASC")
+            landlords = cur.fetchall()
+            cur.execute("SELECT * FROM dorm_amenity_categories ORDER BY category_name ASC")
+            dorm_categories = cur.fetchall()
+            cur.execute(
+                """
+                SELECT da.*, dac.category_name
+                FROM dorm_amenities da
+                JOIN dorm_amenity_categories dac ON da.category_id = dac.category_id
+                ORDER BY dac.category_name ASC, da.amenity_name ASC
+                """
+            )
+            dorm_amenities = cur.fetchall()
+            cur.execute("SELECT dorm_amenity_id FROM dorm_has_amenities WHERE dorm_id = %s", (dorm_id,))
+            selected_amenity_ids = {row["dorm_amenity_id"] for row in cur.fetchall()}
+            cur.execute("SELECT * FROM dorm_images WHERE dorm_id = %s", (dorm_id,))
+            dorm_images = cur.fetchall()
+
+        return render_template(
+            "dorm_form.html",
+            dorm=dorm,
+            landlords=landlords,
+            dorm_categories=dorm_categories,
+            dorm_amenities=dorm_amenities,
+            selected_amenity_ids=selected_amenity_ids,
+            dorm_images=dorm_images,
+        )
+    finally:
+        conn.close()
+
+
+@app.route("/dorms/<int:dorm_id>/delete", methods=["POST"])
+@login_required
+def delete_dorm(dorm_id):
+    conn = get_db()
+    try:
+        with conn.cursor() as cur:
+            permission = _can_manage_dorm(cur, dorm_id)
+            if permission is None:
+                abort(404)
+            if not permission:
+                flash("You do not have permission to delete this dorm.", "danger")
+                return redirect(url_for("dorm_detail", dorm_id=dorm_id))
+
+            cur.execute("SELECT image_path FROM dorm_images WHERE dorm_id = %s", (dorm_id,))
+            for img in cur.fetchall():
+                delete_physical_file(img["image_path"])
+
+            cur.execute(
+                """
+                SELECT ri.image_path FROM room_images ri
+                JOIN dorm_rooms dr ON ri.dorm_room_id = dr.dorm_room_id
+                WHERE dr.dorm_id = %s
+                """,
+                (dorm_id,),
+            )
+            for r_img in cur.fetchall():
+                delete_physical_file(r_img["image_path"])
+
+            cur.execute("DELETE FROM dorms WHERE dorm_id = %s", (dorm_id,))
             conn.commit()
-        finally:
-            conn.close()
+            flash("Dorm and all its rooms/images were deleted.", "info")
+            return redirect(url_for("index"))
+    finally:
+        conn.close()
 
-    return redirect(url_for("dorm_detail", dorm_id=dorm_id))
+
+# ==============================================================================
+# 7. ROOM ASSIGNMENT CRUD
+# ==============================================================================
+def _sync_room_amenities(cur, dorm_room_id, selected_ids, custom_names_csv, custom_category_id):
+    cur.execute("DELETE FROM room_has_amenities WHERE dorm_room_id = %s", (dorm_room_id,))
+
+    amenity_ids = set()
+    for raw_id in selected_ids:
+        if raw_id.isdigit():
+            amenity_ids.add(int(raw_id))
+
+    if custom_names_csv:
+        for name in [n.strip() for n in custom_names_csv.split(",") if n.strip()]:
+            cur.execute(
+                "INSERT IGNORE INTO room_amenities (category_id, amenity_name) VALUES (%s, %s)",
+                (custom_category_id, name),
+            )
+            cur.execute(
+                "SELECT room_amenity_id FROM room_amenities WHERE amenity_name = %s",
+                (name,),
+            )
+            found = cur.fetchone()
+            if found:
+                amenity_ids.add(found["room_amenity_id"])
+
+    for aid in amenity_ids:
+        cur.execute(
+            "INSERT IGNORE INTO room_has_amenities (dorm_room_id, room_amenity_id) VALUES (%s, %s)",
+            (dorm_room_id, aid),
+        )
 
 
-@app.route("/dorm/<int:dorm_id>/review/delete", methods=["POST"])
-def delete_review(dorm_id):
-    user = session.get("user")
-    if not user:
-        return redirect(url_for("login"))
+@app.route("/dorms/<int:dorm_id>/rooms", methods=["GET", "POST"])
+@login_required
+def manage_dorm_rooms(dorm_id):
+    conn = get_db()
+    try:
+        with conn.cursor() as cur:
+            permission = _can_manage_dorm(cur, dorm_id)
+            if permission is None:
+                abort(404)
+            if not permission:
+                flash("You can only manage rooms for your own dorms.", "danger")
+                return redirect(url_for("dorm_detail", dorm_id=dorm_id))
 
-    conn = get_connection()
+            if request.method == "POST":
+                existing_room_id = request.form.get("existing_room_id", "").strip()
+                room_type = request.form.get("room_type", "").strip()
+                room_capacity = _parse_int(request.form.get("room_capacity", "1"), 1)
+
+                monthly_rate = _parse_float(request.form.get("monthly_rate", "0"))
+                advance_payment = _parse_float(request.form.get("advance_payment", "0"))
+                security_deposit = _parse_float(request.form.get("security_deposit", "0"))
+                utilities_note = request.form.get("utilities_note", "").strip() or None
+
+                if existing_room_id.isdigit():
+                    room_id = int(existing_room_id)
+                else:
+                    if not room_type:
+                        flash("Please select an existing room type or enter a new room type name.", "danger")
+                        return redirect(url_for("manage_dorm_rooms", dorm_id=dorm_id))
+                    cur.execute(
+                        "INSERT INTO rooms (room_type, room_capacity) VALUES (%s, %s)",
+                        (room_type, room_capacity),
+                    )
+                    room_id = cur.lastrowid
+
+                cur.execute(
+                    """
+                    INSERT INTO dorm_rooms (
+                        dorm_id, room_id, monthly_rate, advance_payment, security_deposit, utilities_note
+                    ) VALUES (%s, %s, %s, %s, %s, %s)
+                    """,
+                    (
+                        dorm_id, room_id, monthly_rate,
+                        advance_payment, security_deposit, utilities_note,
+                    ),
+                )
+                new_dorm_room_id = cur.lastrowid
+
+                cat_id = _get_or_create_category(
+                    cur,
+                    "room_amenity_categories",
+                    request.form.get("custom_room_category_id"),
+                    request.form.get("new_room_category_name"),
+                )
+                _sync_room_amenities(
+                    cur,
+                    new_dorm_room_id,
+                    request.form.getlist("room_amenities"),
+                    request.form.get("custom_room_amenities", ""),
+                    cat_id,
+                )
+
+                for file_item in request.files.getlist("room_images"):
+                    rel_path = save_uploaded_file(file_item, ROOM_UPLOAD_DIR, "rooms")
+                    if rel_path:
+                        cur.execute(
+                            "INSERT INTO room_images (dorm_room_id, image_path) VALUES (%s, %s)",
+                            (new_dorm_room_id, rel_path),
+                        )
+
+                conn.commit()
+                flash("Room added to dorm!", "success")
+                return redirect(url_for("manage_dorm_rooms", dorm_id=dorm_id))
+
+            cur.execute("SELECT * FROM dorms WHERE dorm_id = %s", (dorm_id,))
+            dorm = cur.fetchone()
+
+            cur.execute(
+                """
+                SELECT dr.*, r.room_type, r.room_capacity
+                FROM dorm_rooms dr
+                JOIN rooms r ON dr.room_id = r.room_id
+                WHERE dr.dorm_id = %s
+                ORDER BY dr.dorm_room_id DESC
+                """,
+                (dorm_id,),
+            )
+            assigned_rooms = cur.fetchall()
+            for r in assigned_rooms:
+                cur.execute("SELECT * FROM room_images WHERE dorm_room_id = %s", (r["dorm_room_id"],))
+                r["images"] = cur.fetchall()
+
+            cur.execute("SELECT * FROM rooms ORDER BY room_type ASC, room_capacity ASC")
+            room_catalog = cur.fetchall()
+
+            cur.execute("SELECT * FROM room_amenity_categories ORDER BY category_name ASC")
+            room_categories = cur.fetchall()
+
+            cur.execute(
+                """
+                SELECT ra.*, rac.category_name
+                FROM room_amenities ra
+                JOIN room_amenity_categories rac ON ra.category_id = rac.category_id
+                ORDER BY rac.category_name ASC, ra.amenity_name ASC
+                """
+            )
+            room_amenities = cur.fetchall()
+
+        return render_template(
+            "manage_rooms.html",
+            dorm=dorm,
+            assigned_rooms=assigned_rooms,
+            room_catalog=room_catalog,
+            room_categories=room_categories,
+            room_amenities=room_amenities,
+        )
+    finally:
+        conn.close()
+
+
+@app.route("/dorm-rooms/<int:dorm_room_id>/edit", methods=["GET", "POST"])
+@login_required
+def edit_dorm_room(dorm_room_id):
+    conn = get_db()
     try:
         with conn.cursor() as cur:
             cur.execute(
-                "DELETE FROM reviews WHERE dorm_id = %s AND user_id = %s",
-                (dorm_id, user["user_id"]),
+                """
+                SELECT dr.*, r.room_type, r.room_capacity, d.dorm_name
+                FROM dorm_rooms dr
+                JOIN rooms r ON dr.room_id = r.room_id
+                JOIN dorms d ON dr.dorm_id = d.dorm_id
+                WHERE dr.dorm_room_id = %s
+                """,
+                (dorm_room_id,),
             )
-        conn.commit()
+            dorm_room = cur.fetchone()
+            if not dorm_room:
+                abort(404)
+
+            if not _can_manage_dorm(cur, dorm_room["dorm_id"]):
+                flash("Permission denied.", "danger")
+                return redirect(url_for("dorm_detail", dorm_id=dorm_room["dorm_id"]))
+
+            if request.method == "POST":
+                monthly_rate = _parse_float(request.form.get("monthly_rate", "0"))
+                advance_payment = _parse_float(request.form.get("advance_payment", "0"))
+                security_deposit = _parse_float(request.form.get("security_deposit", "0"))
+                utilities_note = request.form.get("utilities_note", "").strip() or None
+
+                cur.execute(
+                    """
+                    UPDATE dorm_rooms
+                    SET monthly_rate=%s, advance_payment=%s, security_deposit=%s, utilities_note=%s
+                    WHERE dorm_room_id=%s
+                    """,
+                    (monthly_rate, advance_payment, security_deposit, utilities_note, dorm_room_id),
+                )
+
+                cat_id = _get_or_create_category(
+                    cur,
+                    "room_amenity_categories",
+                    request.form.get("custom_room_category_id"),
+                    request.form.get("new_room_category_name"),
+                )
+                _sync_room_amenities(
+                    cur,
+                    dorm_room_id,
+                    request.form.getlist("room_amenities"),
+                    request.form.get("custom_room_amenities", ""),
+                    cat_id,
+                )
+
+                for img_id in request.form.getlist("delete_room_image_ids"):
+                    if img_id.isdigit():
+                        cur.execute(
+                            "SELECT image_path FROM room_images WHERE room_image_id = %s AND dorm_room_id = %s",
+                            (int(img_id), dorm_room_id),
+                        )
+                        img_row = cur.fetchone()
+                        if img_row:
+                            delete_physical_file(img_row["image_path"])
+                            cur.execute("DELETE FROM room_images WHERE room_image_id = %s", (int(img_id),))
+
+                for file_item in request.files.getlist("room_images"):
+                    rel_path = save_uploaded_file(file_item, ROOM_UPLOAD_DIR, "rooms")
+                    if rel_path:
+                        cur.execute(
+                            "INSERT INTO room_images (dorm_room_id, image_path) VALUES (%s, %s)",
+                            (dorm_room_id, rel_path),
+                        )
+
+                conn.commit()
+                flash("Room details updated!", "success")
+                return redirect(url_for("manage_dorm_rooms", dorm_id=dorm_room["dorm_id"]))
+
+            cur.execute("SELECT * FROM room_amenity_categories ORDER BY category_name ASC")
+            room_categories = cur.fetchall()
+            cur.execute(
+                """
+                SELECT ra.*, rac.category_name
+                FROM room_amenities ra
+                JOIN room_amenity_categories rac ON ra.category_id = rac.category_id
+                ORDER BY rac.category_name ASC, ra.amenity_name ASC
+                """
+            )
+            room_amenities = cur.fetchall()
+            cur.execute("SELECT room_amenity_id FROM room_has_amenities WHERE dorm_room_id = %s", (dorm_room_id,))
+            selected_room_amenity_ids = {row["room_amenity_id"] for row in cur.fetchall()}
+            cur.execute("SELECT * FROM room_images WHERE dorm_room_id = %s", (dorm_room_id,))
+            room_images = cur.fetchall()
+
+        return render_template(
+            "edit_room.html",
+            dorm_room=dorm_room,
+            room_categories=room_categories,
+            room_amenities=room_amenities,
+            selected_room_amenity_ids=selected_room_amenity_ids,
+            room_images=room_images,
+        )
+    finally:
+        conn.close()
+
+
+@app.route("/dorm-rooms/<int:dorm_room_id>/delete", methods=["POST"])
+@login_required
+def delete_dorm_room(dorm_room_id):
+    conn = get_db()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT dorm_id FROM dorm_rooms WHERE dorm_room_id = %s", (dorm_room_id,))
+            row = cur.fetchone()
+            if not row:
+                abort(404)
+            dorm_id = row["dorm_id"]
+
+            if not _can_manage_dorm(cur, dorm_id):
+                flash("Permission denied.", "danger")
+                return redirect(url_for("dorm_detail", dorm_id=dorm_id))
+
+            cur.execute("SELECT image_path FROM room_images WHERE dorm_room_id = %s", (dorm_room_id,))
+            for img in cur.fetchall():
+                delete_physical_file(img["image_path"])
+
+            cur.execute("DELETE FROM dorm_rooms WHERE dorm_room_id = %s", (dorm_room_id,))
+            conn.commit()
+            flash("Room removed from dorm.", "info")
+            return redirect(url_for("manage_dorm_rooms", dorm_id=dorm_id))
+    finally:
+        conn.close()
+
+
+# ==============================================================================
+# 8. REVIEWS, BOOKMARKS, & VERIFICATION REQUESTS
+# ==============================================================================
+@app.route("/dorms/<int:dorm_id>/review", methods=["POST"])
+@login_required
+def submit_review(dorm_id):
+    rating_raw = request.form.get("rating", "5")
+    comment = request.form.get("comment", "").strip()
+
+    try:
+        rating = int(rating_raw)
+        if rating < 1 or rating > 5:
+            raise ValueError
+    except ValueError:
+        flash("Rating must be between 1 and 5 stars.", "danger")
+        return redirect(url_for("dorm_detail", dorm_id=dorm_id))
+
+    if not comment:
+        flash("Please write a comment with your rating.", "danger")
+        return redirect(url_for("dorm_detail", dorm_id=dorm_id))
+
+    conn = get_db()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO reviews (dorm_id, user_id, rating, comment)
+                VALUES (%s, %s, %s, %s)
+                ON DUPLICATE KEY UPDATE rating = VALUES(rating), comment = VALUES(comment)
+                """,
+                (dorm_id, session["user_id"], rating, comment),
+            )
+            conn.commit()
+            flash("Your review and star rating have been saved!", "success")
     finally:
         conn.close()
 
     return redirect(url_for("dorm_detail", dorm_id=dorm_id))
 
 
-@app.route("/dorm/<int:dorm_id>/save", methods=["POST"])
-def toggle_save_dorm(dorm_id):
-    user = session.get("user")
-    if not user:
-        return redirect(url_for("login", next=url_for("dorm_detail", dorm_id=dorm_id)))
+@app.route("/reviews/<int:review_id>/delete", methods=["POST"])
+@login_required
+def delete_review(review_id):
+    conn = get_db()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT dorm_id, user_id FROM reviews WHERE review_id = %s", (review_id,))
+            rev = cur.fetchone()
+            if not rev:
+                abort(404)
+            if session.get("role") != "admin" and rev["user_id"] != session.get("user_id"):
+                flash("You can only delete your own reviews.", "danger")
+                return redirect(url_for("dorm_detail", dorm_id=rev["dorm_id"]))
 
-    conn = get_connection()
+            cur.execute("DELETE FROM reviews WHERE review_id = %s", (review_id,))
+            conn.commit()
+            flash("Review deleted.", "info")
+            return redirect(url_for("dorm_detail", dorm_id=rev["dorm_id"]))
+    finally:
+        conn.close()
+
+
+@app.route("/dorms/<int:dorm_id>/bookmark", methods=["POST"])
+@login_required
+def toggle_bookmark(dorm_id):
+    conn = get_db()
     try:
         with conn.cursor() as cur:
             cur.execute(
                 "SELECT 1 FROM saved_dorms WHERE user_id = %s AND dorm_id = %s",
-                (user["user_id"], dorm_id),
+                (session["user_id"], dorm_id),
             )
             if cur.fetchone():
                 cur.execute(
                     "DELETE FROM saved_dorms WHERE user_id = %s AND dorm_id = %s",
-                    (user["user_id"], dorm_id),
+                    (session["user_id"], dorm_id),
                 )
+                flash("Removed from saved dorms.", "info")
             else:
                 cur.execute(
                     "INSERT INTO saved_dorms (user_id, dorm_id) VALUES (%s, %s)",
-                    (user["user_id"], dorm_id),
+                    (session["user_id"], dorm_id),
                 )
-        conn.commit()
+                flash("Dorm saved to your bookmarks!", "success")
+            conn.commit()
     finally:
         conn.close()
 
-    return redirect(url_for("dorm_detail", dorm_id=dorm_id))
+    return redirect(request.referrer or url_for("dorm_detail", dorm_id=dorm_id))
 
 
-@app.route("/saved")
-def saved_dorms():
-    user = session.get("user")
-    if not user:
-        return redirect(url_for("login", next=url_for("saved_dorms")))
-
-    conn = get_connection()
+@app.route("/dashboard")
+@login_required
+def user_dashboard():
+    conn = get_db()
     try:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT d.*, rct.rate_charge_type_name, l.barangay, l.city, s.saved_at
-                FROM saved_dorms s
-                JOIN Dorm d ON d.dorm_id = s.dorm_id
-                JOIN rate_charge_type rct ON rct.rate_charge_type_id = d.rate_charge_type_id
-                JOIN dormlocation l ON l.dormlocation_id = d.dormlocation_id
-                WHERE s.user_id = %s
-                ORDER BY s.saved_at DESC
+                SELECT d.*, l.landlord_name,
+                       (SELECT COUNT(*) FROM dorm_rooms dr WHERE dr.dorm_id = d.dorm_id) AS room_count
+                FROM dorms d
+                JOIN landlords l ON d.landlord_id = l.landlord_id
+                WHERE d.user_id = %s
+                ORDER BY d.created_at DESC
                 """,
-                (user["user_id"],),
+                (session["user_id"],),
             )
-            dorms = cur.fetchall()
-            enrich_dorms_metadata(cur, dorms)
-    finally:
-        conn.close()
+            my_dorms = cur.fetchall()
 
-    return render_template("saved.html", dorms=dorms)
-
-
-# ---------- Dorm Management: add, edit & delete (RBAC + Row-Level Ownership) ----------
-
-LOOKUPS = {
-    "roles": ("role", "role_id", "role_name"),
-    "dormer_types": ("dormer_type", "dormer_type_id", "dormer_type"),
-    "curfews": ("curfew_policy", "curfew_id", "curfew_type"),
-    "visitor_policies": ("visitor_policy", "visitor_policy_id", "visitor_policy_type"),
-    "cooking_policies": ("room_cooking_policy", "room_cooking_policy_id", "room_cook_policy"),
-    "min_stays": ("min_stay_policy", "min_stay_id", "min_stay_type"),
-    "charge_types": ("rate_charge_type", "rate_charge_type_id", "rate_charge_type_name"),
-    "room_types": ("room_types", "roomtype_id", "roomtype_name"),
-    "bed_types": ("bed_types", "bed_type_id", "bed_type_name"),
-    "inclusions": ("monthly_rate_inclusions", "rate_inclusion_id", "rate_inclusion_type"),
-    "amenities": ("amenities", "amenity_id", "amenity_name"),
-    "safety_features": ("safety_features", "safety_feature_id", "safety_feature_name"),
-}
-
-JUNCTIONS = {
-    "room_types": ("dorm_room_types", "roomtype_id"),
-    "bed_types": ("dorm_bed_types", "bed_type_id"),
-    "inclusions": ("dorm_rate_inclusions", "rate_inclusion_id"),
-    "amenities": ("dorm_amenities", "amenity_id"),
-    "safety_features": ("dorm_safety_features", "safety_feature_id"),
-}
-
-
-def load_lookups(cur):
-    """Read every menu list from the database."""
-    lookups = {}
-    for key, (table, id_col, name_col) in LOOKUPS.items():
-        cur.execute(f"SELECT {id_col} AS id, {name_col} AS name FROM {table} ORDER BY {id_col}")
-        rows = cur.fetchall()
-        if key == "inclusions":
-            for row in rows:
-                if row["name"].strip().lower() == "none":
-                    row["name"] = "None (utilities billed separately)"
-        lookups[key] = rows
-    return lookups
-
-
-def load_dorm_form(cur, dorm_id):
-    """Fetch existing dorm data and pack it into a MultiDict so admin_form.html
-    can pre-fill every input using .get() and .getlist()."""
-    cur.execute(EDIT_SQL, (dorm_id,))
-    row = cur.fetchone()
-    if row is None:
-        return None, None
-
-    cur.execute(
-        "SELECT image_path FROM dorm_images WHERE dorm_id = %s ORDER BY is_cover DESC, dorm_image_id ASC LIMIT 1",
-        (dorm_id,),
-    )
-    img_row = cur.fetchone()
-    cover_image = img_row["image_path"] if img_row else ""
-
-    def s(val):
-        return "" if val is None else str(val)
-
-    form = MultiDict({
-        "lc_first": s(row["landlord_caretaker_firstname"]),
-        "lc_last": s(row["landlord_caretaker_lastname"]),
-        "role_id": s(row["role_id"]),
-        "lc_socmed": s(row["landlord_caretaker_socmed"]),
-        "consent": "1" if row.get("consent_to_display") else "",
-        "dorm_name": s(row["dorm_name"]),
-        "cover_image": cover_image,
-        "contact_number": s(row.get("contact_number")),
-        "fb_page": s(row.get("dorm_fb_page")),
-        "street": s(row["street"]),
-        "purok": s(row["purok"]),
-        "sitio": s(row["sitio"]),
-        "barangay": s(row["barangay"]),
-        "city": s(row["city"]),
-        "landmark": s(row["landmark"]),
-        "dormer_type_id": s(row["dormer_type_id"]),
-        "curfew_id": s(row["curfew_id"]),
-        "visitor_policy_id": s(row["visitor_policy_id"]),
-        "room_cooking_policy_id": s(row["room_cooking_policy_id"]),
-        "min_stay_id": s(row["min_stay_id"]),
-        "pets_allowed": s(row["pets_allowed"]),
-        "rate_charge_type_id": s(row["rate_charge_type_id"]),
-        "min_rate": s(row["dorm_min_rate"]),
-        "max_rate": s(row["dorm_max_rate"]),
-        "rate_notes": s(row["rate_notes"]),
-        "advance_months": s(row["advance_months"]),
-        "security_deposit": s(row["security_deposit"]),
-    })
-
-    for key, (table, id_col) in JUNCTIONS.items():
-        cur.execute(f"SELECT {id_col} AS id FROM {table} WHERE dorm_id = %s", (dorm_id,))
-        for item in cur.fetchall():
-            form.add(key, str(item["id"]))
-
-    return row, form
-
-
-def to_decimal(text):
-    """'4500' -> Decimal('4500'); anything invalid -> None"""
-    try:
-        value = Decimal(text)
-        return value if value.is_finite() else None
-    except (InvalidOperation, ValueError):
-        return None
-
-
-def validate(form, lookups):
-    """Check the form. Returns (clean_data, list_of_error_messages)."""
-    errors = []
-    valid_ids = {key: {row["id"] for row in rows} for key, rows in lookups.items()}
-
-    def get(field):
-        return (form.get(field) or "").strip()
-
-    def optional(field):
-        return get(field) or None
-
-    def required(field, label):
-        value = get(field)
-        if not value:
-            errors.append(f"{label} is required.")
-        return value
-
-    def pick(field, lookup_key, label):
-        value = get(field)
-        if not value.isdigit() or int(value) not in valid_ids[lookup_key]:
-            errors.append(f"Choose an option for {label}.")
-            return None
-        return int(value)
-
-    def picks(lookup_key):
-        chosen = {int(v) for v in form.getlist(lookup_key) if v.isdigit()}
-        return sorted(chosen & valid_ids[lookup_key])
-
-    def link(field, label):
-        value = optional(field)
-        if value and not value.lower().startswith("http"):
-            errors.append(f"{label} must start with http (or leave it blank).")
-        return value
-
-    d = {
-        "lc_first": required("lc_first", "Landlord first name"),
-        "lc_last": required("lc_last", "Landlord last name"),
-        "role_id": pick("role_id", "roles", "Role"),
-        "lc_socmed": link("lc_socmed", "Social media link"),
-        "consent": form.get("consent") == "1",
-        "dorm_name": required("dorm_name", "Dorm name"),
-        "cover_image": link("cover_image", "Cover photo URL"),
-        "fb_page": link("fb_page", "Facebook page link"),
-        "street": optional("street"),
-        "purok": optional("purok"),
-        "sitio": optional("sitio"),
-        "barangay": required("barangay", "Barangay"),
-        "city": required("city", "City"),
-        "landmark": optional("landmark"),
-        "dormer_type_id": pick("dormer_type_id", "dormer_types", "Who can stay"),
-        "curfew_id": pick("curfew_id", "curfews", "Curfew"),
-        "visitor_policy_id": pick("visitor_policy_id", "visitor_policies", "Visitors"),
-        "room_cooking_policy_id": pick("room_cooking_policy_id", "cooking_policies", "Cooking in room"),
-        "min_stay_id": pick("min_stay_id", "min_stays", "Minimum stay"),
-        "rate_charge_type_id": pick("rate_charge_type_id", "charge_types", "How the rate is charged"),
-        "rate_notes": optional("rate_notes"),
-    }
-
-    contact = re.sub(r"[\s-]", "", get("contact_number"))
-    if contact and not re.fullmatch(r"09\d{9}", contact):
-        errors.append("Contact number must be 11 digits starting with 09 (or leave it blank).")
-    d["contact_number"] = contact or None
-
-    d["pets_allowed"] = get("pets_allowed")
-    if d["pets_allowed"] not in ("Yes", "No"):
-        errors.append("Choose Yes or No for pets.")
-
-    d["min_rate"] = to_decimal(get("min_rate"))
-    d["max_rate"] = to_decimal(get("max_rate"))
-    if d["min_rate"] is None or d["min_rate"] < 0:
-        errors.append("Enter a valid minimum rate.")
-    if d["max_rate"] is None or d["max_rate"] < 0:
-        errors.append("Enter a valid maximum rate.")
-    if d["min_rate"] is not None and d["max_rate"] is not None and d["max_rate"] < d["min_rate"]:
-        errors.append("Maximum rate can't be lower than the minimum rate.")
-
-    advance = get("advance_months") or "0"
-    if advance.isdigit():
-        d["advance_months"] = int(advance)
-    else:
-        errors.append("Advance months must be a whole number, 0 or more.")
-
-    d["security_deposit"] = to_decimal(get("security_deposit") or "0")
-    if d["security_deposit"] is None or d["security_deposit"] < 0:
-        errors.append("Security deposit must be 0 or more.")
-
-    for key in JUNCTIONS:
-        d[key] = picks(key)
-    if not d["room_types"]:
-        errors.append("Tick at least one room type.")
-    if not d["inclusions"]:
-        errors.append("Tick at least one rate inclusion (choose None if utilities are separate).")
-
-    return d, errors
-
-
-def save_dorm(conn, d, owner_user_id=None):
-    """Insert everything in ONE transaction. Nothing is permanent until commit()."""
-    with conn.cursor() as cur:
-        cur.execute(
-            "INSERT INTO dormlocation (street, purok, sitio, barangay, city, landmark) "
-            "VALUES (%s, %s, %s, %s, %s, %s)",
-            (d["street"], d["purok"], d["sitio"], d["barangay"], d["city"], d["landmark"]),
-        )
-        location_id = cur.lastrowid
-
-        cur.execute(
-            "INSERT INTO Landlord_caretaker_info (landlord_caretaker_firstname, "
-            "landlord_caretaker_lastname, landlord_caretaker_socmed, role_id, consent_to_display) "
-            "VALUES (%s, %s, %s, %s, %s)",
-            (d["lc_first"], d["lc_last"], d["lc_socmed"], d["role_id"], d["consent"]),
-        )
-        landlord_id = cur.lastrowid
-
-        cur.execute(
-            "INSERT INTO Dorm (dorm_name, dorm_min_rate, dorm_max_rate, rate_notes, "
-            "rate_charge_type_id, advance_months, security_deposit, dormlocation_id, "
-            "landlord_caretaker_id, contact_number, dorm_fb_page, user_id) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
-            (d["dorm_name"], d["min_rate"], d["max_rate"], d["rate_notes"],
-             d["rate_charge_type_id"], d["advance_months"], d["security_deposit"],
-             location_id, landlord_id, d["contact_number"], d["fb_page"], owner_user_id),
-        )
-        dorm_id = cur.lastrowid
-
-        if d["cover_image"]:
             cur.execute(
-                "INSERT INTO dorm_images (dorm_id, image_path, is_cover) VALUES (%s, %s, TRUE)",
-                (dorm_id, d["cover_image"]),
+                """
+                SELECT d.*, u.username AS uploader_name, u.is_verified AS uploader_verified
+                FROM saved_dorms sd
+                JOIN dorms d ON sd.dorm_id = d.dorm_id
+                JOIN users u ON d.user_id = u.user_id
+                WHERE sd.user_id = %s
+                ORDER BY sd.saved_at DESC
+                """,
+                (session["user_id"],),
             )
+            saved_dorms = cur.fetchall()
 
-        cur.execute(
-            "INSERT INTO dorm_policies (dorm_id, dormer_type_id, curfew_id, visitor_policy_id, "
-            "room_cooking_policy_id, min_stay_id, pets_allowed) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s)",
-            (dorm_id, d["dormer_type_id"], d["curfew_id"], d["visitor_policy_id"],
-             d["room_cooking_policy_id"], d["min_stay_id"], d["pets_allowed"]),
-        )
-
-        for key, (table, id_col) in JUNCTIONS.items():
-            rows = [(dorm_id, item_id) for item_id in d[key]]
-            if rows:
-                cur.executemany(f"INSERT INTO {table} (dorm_id, {id_col}) VALUES (%s, %s)", rows)
-
-    conn.commit()
-    return dorm_id
-
-
-def update_dorm(conn, dorm_id, location_id, landlord_id, d):
-    """Update all tables and replace junction rows in ONE transaction."""
-    with conn.cursor() as cur:
-        cur.execute(
-            "UPDATE dormlocation SET street=%s, purok=%s, sitio=%s, barangay=%s, city=%s, landmark=%s "
-            "WHERE dormlocation_id=%s",
-            (d["street"], d["purok"], d["sitio"], d["barangay"], d["city"], d["landmark"], location_id),
-        )
-
-        cur.execute(
-            "UPDATE Landlord_caretaker_info SET landlord_caretaker_firstname=%s, "
-            "landlord_caretaker_lastname=%s, landlord_caretaker_socmed=%s, role_id=%s, consent_to_display=%s "
-            "WHERE landlord_caretaker_id=%s",
-            (d["lc_first"], d["lc_last"], d["lc_socmed"], d["role_id"], d["consent"], landlord_id),
-        )
-
-        cur.execute(
-            "UPDATE Dorm SET dorm_name=%s, dorm_min_rate=%s, dorm_max_rate=%s, rate_notes=%s, "
-            "rate_charge_type_id=%s, advance_months=%s, security_deposit=%s, "
-            "contact_number=%s, dorm_fb_page=%s WHERE dorm_id=%s",
-            (d["dorm_name"], d["min_rate"], d["max_rate"], d["rate_notes"],
-             d["rate_charge_type_id"], d["advance_months"], d["security_deposit"],
-             d["contact_number"], d["fb_page"], dorm_id),
-        )
-
-        cur.execute("DELETE FROM dorm_images WHERE dorm_id = %s AND is_cover = TRUE", (dorm_id,))
-        if d["cover_image"]:
             cur.execute(
-                "INSERT INTO dorm_images (dorm_id, image_path, is_cover) VALUES (%s, %s, TRUE)",
-                (dorm_id, d["cover_image"]),
+                "SELECT * FROM verification_requests WHERE user_id = %s ORDER BY created_at DESC LIMIT 1",
+                (session["user_id"],),
             )
+            latest_request = cur.fetchone()
 
-        cur.execute(
-            "UPDATE dorm_policies SET dormer_type_id=%s, curfew_id=%s, visitor_policy_id=%s, "
-            "room_cooking_policy_id=%s, min_stay_id=%s, pets_allowed=%s WHERE dorm_id=%s",
-            (d["dormer_type_id"], d["curfew_id"], d["visitor_policy_id"],
-             d["room_cooking_policy_id"], d["min_stay_id"], d["pets_allowed"], dorm_id),
+        return render_template(
+            "dashboard.html",
+            my_dorms=my_dorms,
+            saved_dorms=saved_dorms,
+            latest_request=latest_request,
         )
-
-        for key, (table, id_col) in JUNCTIONS.items():
-            cur.execute(f"DELETE FROM {table} WHERE dorm_id = %s", (dorm_id,))
-            rows = [(dorm_id, item_id) for item_id in d[key]]
-            if rows:
-                cur.executemany(f"INSERT INTO {table} (dorm_id, {id_col}) VALUES (%s, %s)", rows)
-
-    conn.commit()
-
-
-def remove_dorm(conn, dorm_id, location_id, landlord_id):
-    """Delete junction rows, policies, Dorm, and unused location/landlord in ONE transaction."""
-    with conn.cursor() as cur:
-        for table, _ in JUNCTIONS.values():
-            cur.execute(f"DELETE FROM {table} WHERE dorm_id = %s", (dorm_id,))
-
-        cur.execute("DELETE FROM dorm_images WHERE dorm_id = %s", (dorm_id,))
-        cur.execute("DELETE FROM dorm_policies WHERE dorm_id = %s", (dorm_id,))
-        cur.execute("DELETE FROM Dorm WHERE dorm_id = %s", (dorm_id,))
-
-        cur.execute("SELECT COUNT(*) AS n FROM Dorm WHERE dormlocation_id = %s", (location_id,))
-        if cur.fetchone()["n"] == 0:
-            cur.execute("DELETE FROM dormlocation WHERE dormlocation_id = %s", (location_id,))
-
-        cur.execute("SELECT COUNT(*) AS n FROM Dorm WHERE landlord_caretaker_id = %s", (landlord_id,))
-        if cur.fetchone()["n"] == 0:
-            cur.execute("DELETE FROM Landlord_caretaker_info WHERE landlord_caretaker_id = %s", (landlord_id,))
-
-    conn.commit()
-
-
-@app.route("/admin/dorm/new", methods=["GET", "POST"])
-def add_dorm():
-    errors = []
-    conn = get_connection()
-    try:
-        with conn.cursor() as cur:
-            lookups = load_lookups(cur)
-
-        if request.method == "POST":
-            data, errors = validate(request.form, lookups)
-            if not errors:
-                try:
-                    user = session.get("user")
-                    owner_id = user["user_id"] if user else None
-                    dorm_id = save_dorm(conn, data, owner_user_id=owner_id)
-                    return redirect(url_for("dorm_detail", dorm_id=dorm_id))
-                except Exception:
-                    conn.rollback()
-                    app.logger.exception("Saving the dorm failed")
-                    errors = ["Something went wrong while saving, so nothing was saved. "
-                              "Your answers are still here. Please try again."]
     finally:
         conn.close()
 
-    return render_template("admin_form.html", lookups=lookups, form=request.form, errors=errors, editing=False)
 
+@app.route("/verification/request", methods=["POST"])
+@login_required
+def submit_verification_request():
+    proof_file = request.files.get("proof_document")
+    notes = request.form.get("notes", "").strip() or None
 
-@app.route("/admin/dorm/<int:dorm_id>/edit", methods=["GET", "POST"])
-def edit_dorm(dorm_id):
-    errors = []
-    conn = get_connection()
-    try:
-        with conn.cursor() as cur:
-            lookups = load_lookups(cur)
-            existing, form_data = load_dorm_form(cur, dorm_id)
-            if existing is None:
-                abort(404)
-            if not can_manage_dorm(existing.get("user_id")):
-                abort(403)
+    rel_path = save_uploaded_file(proof_file, PROOF_UPLOAD_DIR, "proofs")
+    if not rel_path:
+        flash("Please upload a valid image file (PNG, JPG, WEBP) as proof.", "danger")
+        return redirect(url_for("user_dashboard"))
 
-        if request.method == "POST":
-            form_data = request.form
-            data, errors = validate(request.form, lookups)
-            if not errors:
-                try:
-                    update_dorm(
-                        conn,
-                        dorm_id,
-                        existing["dormlocation_id"],
-                        existing["landlord_caretaker_id"],
-                        data,
-                    )
-                    return redirect(url_for("dorm_detail", dorm_id=dorm_id))
-                except Exception:
-                    conn.rollback()
-                    app.logger.exception("Updating the dorm failed")
-                    errors = ["Something went wrong while updating, so nothing was changed. "
-                              "Your answers are still here. Please try again."]
-    finally:
-        conn.close()
-
-    return render_template(
-        "admin_form.html",
-        lookups=lookups,
-        form=form_data,
-        errors=errors,
-        editing=True,
-        dorm_id=dorm_id,
-    )
-
-
-@app.route("/admin/dorm/<int:dorm_id>/delete", methods=["GET", "POST"])
-def delete_dorm(dorm_id):
-    error = None
-    conn = get_connection()
-    try:
-        with conn.cursor() as cur:
-            cur.execute(
-                "SELECT dorm_id, dorm_name, dormlocation_id, landlord_caretaker_id, user_id "
-                "FROM Dorm WHERE dorm_id = %s",
-                (dorm_id,),
-            )
-            dorm = cur.fetchone()
-            if dorm is None:
-                abort(404)
-            if not can_manage_dorm(dorm.get("user_id")):
-                abort(403)
-
-        if request.method == "POST":
-            try:
-                remove_dorm(conn, dorm_id, dorm["dormlocation_id"], dorm["landlord_caretaker_id"])
-                return redirect(url_for("index"))
-            except Exception:
-                conn.rollback()
-                app.logger.exception("Deleting the dorm failed")
-                error = "Something went wrong while deleting, so nothing was removed. Please try again."
-    finally:
-        conn.close()
-
-    return render_template("confirm_delete.html", dorm=dorm, error=error)
-
-# ---------- My Listings dashboard ----------
-
-@app.route("/my-listings")
-def my_listings():
-    user = session.get("user")
-    admin = is_current_user_admin()
-    if not user and not admin:
-        return redirect(url_for("login", next=url_for("my_listings")))
-
-    sql = """
-        SELECT d.dorm_id, d.dorm_name, d.dorm_min_rate, d.dorm_max_rate, d.user_id,
-               rct.rate_charge_type_name, l.sitio, l.barangay, l.city
-        FROM Dorm d
-        JOIN rate_charge_type rct ON rct.rate_charge_type_id = d.rate_charge_type_id
-        JOIN dormlocation l       ON l.dormlocation_id = d.dormlocation_id
-    """
-    params = ()
-    if not admin:
-        # Regular users only see the dorms they uploaded
-        sql += " WHERE d.user_id = %s"
-        params = (user["user_id"],)
-    sql += " ORDER BY d.dorm_id DESC"
-
-    conn = get_connection()
-    try:
-        with conn.cursor() as cur:
-            cur.execute(sql, params)
-            dorms = cur.fetchall()
-            enrich_dorms_metadata(cur, dorms)
-    finally:
-        conn.close()
-
-    return render_template("my_listings.html", dorms=dorms, showing_all=admin)
-
-# ---------- Landlord Verification Workflow ----------
-
-@app.route("/verify", methods=["GET", "POST"])
-def verify_landlord():
-    user = session.get("user")
-    if not user:
-        return redirect(url_for("login", next=url_for("verify_landlord")))
-
-    error = None
-    conn = get_connection()
-    try:
-        with conn.cursor() as cur:
-            cur.execute(
-                "SELECT * FROM verification_requests WHERE user_id = %s ORDER BY request_id DESC LIMIT 1",
-                (user["user_id"],),
-            )
-            existing_request = cur.fetchone()
-
-            if request.method == "POST":
-                dorm_name = (request.form.get("dorm_name") or "").strip()
-                role_claimed = (request.form.get("role_claimed") or "").strip()
-                proof_notes = (request.form.get("proof_notes") or "").strip()
-
-                if not dorm_name or not proof_notes:
-                    error = "Please enter your dorm name and proof of ownership."
-                else:
-                    cur.execute(
-                        """
-                        INSERT INTO verification_requests (user_id, dorm_name, role_claimed, proof_notes)
-                        VALUES (%s, %s, %s, %s)
-                        """,
-                        (user["user_id"], dorm_name, role_claimed, proof_notes),
-                    )
-                    conn.commit()
-                    return redirect(url_for("verify_landlord"))
-    finally:
-        conn.close()
-
-    return render_template("verify_landlord.html", existing_request=existing_request, error=error)
-
-
-@app.route("/admin/verifications")
-def admin_verifications():
-    if not is_current_user_admin():
-        abort(403)
-
-    conn = get_connection()
+    conn = get_db()
     try:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT vr.*, u.username, u.email
-                FROM verification_requests vr
-                JOIN users u ON u.user_id = vr.user_id
-                ORDER BY FIELD(vr.status, 'pending', 'approved', 'rejected'), vr.request_id DESC
-                """
+                INSERT INTO verification_requests (user_id, proof_document, notes, status)
+                VALUES (%s, %s, %s, 'pending')
+                """,
+                (session["user_id"], rel_path, notes),
             )
-            requests_list = cur.fetchall()
+            conn.commit()
+            flash("Verification request submitted! An admin will review it shortly.", "success")
     finally:
         conn.close()
 
-    return render_template("admin_verifications.html", requests_list=requests_list)
+    return redirect(url_for("user_dashboard"))
 
 
-@app.route("/admin/verifications/<int:request_id>/<action>", methods=["POST"])
-def decide_verification(request_id, action):
-    if not is_current_user_admin() or action not in ("approve", "reject"):
-        abort(403)
+# ==============================================================================
+# 9. ADMIN DATABASE MANAGER (ALL 16 TABLES)
+# ==============================================================================
+ALLOWED_TABLES = {
+    "users",
+    "verification_requests",
+    "landlords",
+    "dorms",
+    "dorm_images",
+    "rooms",
+    "dorm_rooms",
+    "room_images",
+    "dorm_amenity_categories",
+    "dorm_amenities",
+    "dorm_has_amenities",
+    "room_amenity_categories",
+    "room_amenities",
+    "room_has_amenities",
+    "reviews",
+    "saved_dorms",
+}
 
-    new_status = "approved" if action == "approve" else "rejected"
-    conn = get_connection()
+
+def _get_table_metadata(cur, table_name):
+    cur.execute(f"DESCRIBE `{table_name}`")
+    columns = cur.fetchall()
+    pk_cols = [col["Field"] for col in columns if col["Key"] == "PRI"]
+    return columns, pk_cols
+
+
+@app.route("/admin/verification/<int:request_id>/<action>", methods=["POST"])
+@admin_required
+def review_verification(request_id, action):
+    if action not in ("approve", "reject"):
+        abort(400)
+
+    conn = get_db()
     try:
         with conn.cursor() as cur:
             cur.execute("SELECT user_id FROM verification_requests WHERE request_id = %s", (request_id,))
             req_row = cur.fetchone()
-            if req_row:
+            if not req_row:
+                abort(404)
+
+            new_status = "approved" if action == "approve" else "rejected"
+            cur.execute(
+                """
+                UPDATE verification_requests
+                SET status = %s, reviewed_by = %s
+                WHERE request_id = %s
+                """,
+                (new_status, session["user_id"], request_id),
+            )
+
+            if action == "approve":
                 cur.execute(
-                    "UPDATE verification_requests SET status = %s, reviewed_at = NOW() WHERE request_id = %s",
-                    (new_status, request_id),
+                    "UPDATE users SET is_verified = 1 WHERE user_id = %s",
+                    (req_row["user_id"],),
                 )
-                if action == "approve":
-                    cur.execute("UPDATE users SET is_verified = TRUE WHERE user_id = %s", (req_row["user_id"],))
-        conn.commit()
+
+            conn.commit()
+            flash(f"Verification request {new_status}!", "success")
     finally:
         conn.close()
 
-    return redirect(url_for("admin_verifications"))
+    return redirect(url_for("admin_db_manager", table_name="verification_requests"))
 
 
-# ---------- Friendly error pages ----------
+@app.route("/admin/db", defaults={"table_name": "users"})
+@app.route("/admin/db/<table_name>")
+@admin_required
+def admin_db_manager(table_name):
+    if table_name not in ALLOWED_TABLES:
+        abort(404)
 
-@app.errorhandler(403)
-def forbidden(error):
-    return render_template("404.html"), 403
+    conn = get_db()
+    try:
+        with conn.cursor() as cur:
+            columns, pk_cols = _get_table_metadata(cur, table_name)
+            cur.execute(f"SELECT * FROM `{table_name}`")
+            rows = cur.fetchall()
+
+            table_counts = {}
+            for tbl in sorted(ALLOWED_TABLES):
+                cur.execute(f"SELECT COUNT(*) AS cnt FROM `{tbl}`")
+                table_counts[tbl] = cur.fetchone()["cnt"]
+
+        return render_template(
+            "admin_db.html",
+            table_name=table_name,
+            tables=sorted(ALLOWED_TABLES),
+            table_counts=table_counts,
+            columns=columns,
+            pk_cols=pk_cols,
+            rows=rows,
+        )
+    finally:
+        conn.close()
 
 
-@app.errorhandler(404)
-def not_found(error):
-    return render_template("404.html"), 404
+@app.route("/admin/db/<table_name>/insert", methods=["POST"])
+@admin_required
+def admin_db_insert(table_name):
+    if table_name not in ALLOWED_TABLES:
+        abort(404)
+
+    conn = get_db()
+    try:
+        with conn.cursor() as cur:
+            columns, _ = _get_table_metadata(cur, table_name)
+            insert_cols = []
+            insert_vals = []
+
+            for col in columns:
+                field = col["Field"]
+                if "auto_increment" in col["Extra"]:
+                    continue
+                if field in ("created_at", "updated_at", "uploaded_at", "saved_at") and not request.form.get(field):
+                    continue
+
+                raw_val = request.form.get(field)
+                if raw_val is None or raw_val == "":
+                    if col["Null"] == "YES":
+                        insert_cols.append(f"`{field}`")
+                        insert_vals.append(None)
+                    continue
+
+                if table_name == "users" and field == "password_hash" and not raw_val.startswith(("scrypt:", "pbkdf2:")):
+                    raw_val = generate_password_hash(raw_val)
+
+                insert_cols.append(f"`{field}`")
+                insert_vals.append(raw_val)
+
+            if not insert_cols:
+                flash("No values provided to insert.", "warning")
+                return redirect(url_for("admin_db_manager", table_name=table_name))
+
+            placeholders = ", ".join(["%s"] * len(insert_cols))
+            col_sql = ", ".join(insert_cols)
+            cur.execute(f"INSERT INTO `{table_name}` ({col_sql}) VALUES ({placeholders})", insert_vals)
+            conn.commit()
+            flash(f"New row inserted into `{table_name}`.", "success")
+    except pymysql.MySQLError as e:
+        conn.rollback()
+        flash(f"Database Error: {e}", "danger")
+    finally:
+        conn.close()
+
+    return redirect(url_for("admin_db_manager", table_name=table_name))
 
 
-@app.errorhandler(500)
-def server_error(error):
-    # Flask has already written the full traceback to the server log (Render > Logs).
-    return render_template("500.html"), 500
+@app.route("/admin/db/<table_name>/update", methods=["POST"])
+@admin_required
+def admin_db_update(table_name):
+    if table_name not in ALLOWED_TABLES:
+        abort(404)
+
+    conn = get_db()
+    try:
+        with conn.cursor() as cur:
+            columns, pk_cols = _get_table_metadata(cur, table_name)
+            if not pk_cols:
+                flash("Cannot update a table without a primary key.", "danger")
+                return redirect(url_for("admin_db_manager", table_name=table_name))
+
+            set_clauses = []
+            set_vals = []
+            for col in columns:
+                field = col["Field"]
+                if field in ("created_at", "updated_at", "uploaded_at", "saved_at"):
+                    continue
+                if field in request.form:
+                    val = request.form.get(field)
+                    if val == "" and col["Null"] == "YES":
+                        val = None
+                    if table_name == "users" and field == "password_hash" and val and not val.startswith(("scrypt:", "pbkdf2:")):
+                        val = generate_password_hash(val)
+                    set_clauses.append(f"`{field}` = %s")
+                    set_vals.append(val)
+
+            where_clauses = []
+            where_vals = []
+            for pk in pk_cols:
+                where_clauses.append(f"`{pk}` = %s")
+                where_vals.append(request.form.get(f"pk_{pk}"))
+
+            sql = f"UPDATE `{table_name}` SET {', '.join(set_clauses)} WHERE {' AND '.join(where_clauses)}"
+            cur.execute(sql, set_vals + where_vals)
+            conn.commit()
+            flash(f"Row updated in `{table_name}`.", "success")
+    except pymysql.MySQLError as e:
+        conn.rollback()
+        flash(f"Database Error: {e}", "danger")
+    finally:
+        conn.close()
+
+    return redirect(url_for("admin_db_manager", table_name=table_name))
 
 
-# ---------- Start the app (this must stay at the very bottom) ----------
+@app.route("/admin/db/<table_name>/delete", methods=["POST"])
+@admin_required
+def admin_db_delete(table_name):
+    if table_name not in ALLOWED_TABLES:
+        abort(404)
+
+    conn = get_db()
+    try:
+        with conn.cursor() as cur:
+            _, pk_cols = _get_table_metadata(cur, table_name)
+            where_clauses = []
+            where_vals = []
+            for pk in pk_cols:
+                where_clauses.append(f"`{pk}` = %s")
+                where_vals.append(request.form.get(f"pk_{pk}"))
+
+            sql = f"DELETE FROM `{table_name}` WHERE {' AND '.join(where_clauses)}"
+            cur.execute(sql, where_vals)
+            conn.commit()
+            flash(f"Row deleted from `{table_name}`.", "info")
+    except pymysql.MySQLError as e:
+        conn.rollback()
+        flash(f"Database Error: {e}", "danger")
+    finally:
+        conn.close()
+
+    return redirect(url_for("admin_db_manager", table_name=table_name))
+
 
 if __name__ == "__main__":
     debug = os.getenv("FLASK_DEBUG", "1") == "1"
     app.run(debug=debug, port=int(os.getenv("PORT", 5001)))
-
-### Important Next Step
-
-Paste `db.py` from `Downloads` next so we can verify its TiDB Cloud SSL connection settings before you push.
