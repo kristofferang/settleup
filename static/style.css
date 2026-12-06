@@ -59,14 +59,18 @@ a:hover { text-decoration: underline; }
 }
 
 .logo {
-  color: #fff;
-  font-weight: 800;
-  font-size: 1.35rem;
-  letter-spacing: -0.02em;
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: 10px;
   text-decoration: none !important;
+}
+
+.site-logo {
+  height: 46px;
+  width: auto;
+  object-fit: contain;
+  display: block;
+  border-radius: 6px;
 }
 
 .logo-badge {
