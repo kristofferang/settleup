@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{% block title %}SettleUP — UP Mindanao Dorm Finder{% endblock %}</title>
+    <title>{% block title %}SettleUP — Student Dorm & Boarding House Finder{% endblock %}</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -12,10 +12,7 @@
 <body>
     <header class="navbar">
         <div class="navbar-inner">
-            <a href="{{ url_for('index') }}" class="brand">
-                <span>SettleUP</span>
-                <span class="brand-pill">UPMIN</span>
-            </a>
+            <a href="{{ url_for('index') }}" class="brand">SettleUP</a>
 
             <nav class="nav-links">
                 <a href="{{ url_for('index') }}">Browse Dorms</a>
@@ -28,16 +25,16 @@
                         <a href="{{ url_for('admin_db_manager') }}">Admin DB</a>
                     {% endif %}
 
-                    <span class="nav-user-pill">
-                        {{ current_user.username }}
+                    <span style="color:rgba(255,255,255,0.9);font-size:0.88rem;padding:0 0.4rem;">
+                        Hi, <strong>{{ current_user.username }}</strong>
                         {% if current_user.is_verified %}
                             <span class="verified-badge" title="Verified User">✓</span>
                         {% endif %}
                     </span>
-                    <a href="{{ url_for('logout') }}">Log out</a>
+                    <a href="{{ url_for('logout') }}">Logout</a>
                 {% else %}
-                    <a href="{{ url_for('login') }}">Log in</a>
-                    <a href="{{ url_for('register') }}" class="nav-cta-green">Sign up</a>
+                    <a href="{{ url_for('login') }}">Log In</a>
+                    <a href="{{ url_for('register') }}" class="nav-cta">Sign Up</a>
                 {% endif %}
             </nav>
         </div>
@@ -53,9 +50,7 @@
         {% endif %}
     {% endwith %}
 
-    {% block hero %}{% endblock %}
-
-    <main class="container {% if not self.hero() %}container-top-space{% endif %}">
+    <main class="container" style="padding-top:1.25rem;">
         {% block content %}{% endblock %}
     </main>
 
